@@ -287,9 +287,8 @@ pub trait Effect {
     /// in a row, which `Gate` carries out and the label row names the loss for, as Codex and
     /// Claude Code do for their exit keys. The label names the loss, since a confirmation guards
     /// only when it says what is about to happen, and it shows only for a loss, so the second
-    /// press never becomes a habit. Stopping Claude's turn takes one press, as in every agent's
-    /// interface: a message tells Claude to go on, and a stop delayed costs more than one made
-    /// by mistake.
+    /// press never becomes a habit. Stopping Claude's turn takes one press: a message tells
+    /// Claude to go on, and a stop delayed costs more than one made by mistake.
     /// Ref: <https://www.saasui.design/blog/saas-destructive-actions-confirmation-ux-patterns>,
     /// on a confirmation's text naming the outcome
     fn loss(&self) -> Option<String>;

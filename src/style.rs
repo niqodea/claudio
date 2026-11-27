@@ -142,8 +142,8 @@ pub const SUBDUED_ON_BAR: Style = BAR_GREY;
 /// The background of what is the user's: their lines and the input box.
 pub const YOURS: Style = BAR_BACKGROUND;
 /// The marks of the conversation: those of the user's lines and of Claude's replies, the
-/// cursor among options, and the command line's prompt. Cyan, which reads clearly on a dark
-/// background in most themes, where magenta faded into it.
+/// cursor among options, and the command line's prompt. Cyan, since it reads clearly on a
+/// dark background in most themes.
 pub const MARK: Style = CYAN;
 /// What needs the user's attention, like a warning, a key that waits for a second press, or a
 /// cache that turns cold.

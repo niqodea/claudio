@@ -40,7 +40,7 @@
 //! Ref: <https://github.com/zsh-users/zsh-autosuggestions/blob/master/README.md>, Usage, on
 //! accepting a suggestion with `forward-char` and `forward-word`
 //!
-//! Known differences from vim, all to fix:
+//! Known differences from vim:
 //! - What makes a word: vim gives CJK text and emoji classes of their own, and takes the
 //!   Latin-1 letters by its 'iskeyword', which `class` does not follow
 //! - `$` in visual mode selects the line break in vim, and here stops at the last character

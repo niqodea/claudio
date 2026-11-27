@@ -333,7 +333,7 @@ mod tests {
             cut_path(&path, columns(4)),
             Line::from(["ab".into(), subdued("…h")])
         );
-        // The style set before the cut holds after it, where once its code was lost
+        // The style set before the cut holds after it
         let line = Line::from([Span::new("name", STRONG), ": value".into()]);
         assert_eq!(
             cut(&line, columns(3)),

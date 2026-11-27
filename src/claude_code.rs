@@ -9,6 +9,8 @@
 //! claudio runs the binary as Anthropic publishes it, checked against its sha256, and leaves
 //! the user's login to Claude Code's own sign-in, since Anthropic allows a subscription's use
 //! on that condition, as the README's Claude Code section tells.
+//! Ref: <https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use>,
+//! on the use of a subscription with Claude Code
 
 use std::env;
 use std::fs;

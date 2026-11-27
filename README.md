@@ -291,7 +291,7 @@ The conversation shows each decision with the call's tag, like `allowed #01 Bash
 ## Design
 
 claudio takes on something only when it spares a reason to leave for the interactive Claude Code, or when without it, the conversation would hide what happened, as when the context is compacted.
-Each need comes from use, never from the docs alone: a feature claudio lacks waits until its absence gets in the way, twice.
+Each need comes from use, never from the docs alone: a feature claudio lacks waits until its absence gets in the way.
 One general way in comes before a case of its own: `:` hands any command to Claude Code as written, and what comes back shows as any reply does, unless it would show nothing at all.
 claudio need not do everything Claude Code does: for what it lacks, `claude --resume <id>` opens the same session in the interactive Claude Code.
 
@@ -413,7 +413,7 @@ A terminal wraps a line at the screen's edge, so a word can break across two row
 claudio never breaks a line itself, since a line in the scrollback never depends on the screen's size, as [Design](#design) tells, but it can ask the terminal to.
 With `prose_wrap = "ask-spaces"` in the config, claudio asks the terminal as it starts whether it can wrap at spaces, and if it can, starts each line of Claude's prose, a heading, a paragraph, a list item or a quote, with `OSC 2029`, which asks the terminal to wrap that line at spaces instead, again on every resize, and to copy it as one line.
 If it cannot, claudio says so in orange and marks nothing, so such a terminal sees only the question.
-Only [a patched tmux](https://github.com/niqodea/tmux/tree/niqodea) can so far, kept for claudio's own use rather than maintained for others.
+No released terminal can yet. [A patch for tmux](https://github.com/niqodea/tmux/compare/7bc2715e...e0253c9c) adds it.
 
 Only prose, since its line breaks mean nothing, so it reads the same wherever it breaks.
 Inline code wraps at its spaces like the prose around it, as [github-markdown-css](https://github.com/sindresorhus/github-markdown-css/blob/main/github-markdown.css), a copy of GitHub's style, wraps it with `white-space: break-spaces`.

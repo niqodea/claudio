@@ -261,7 +261,7 @@ impl std::fmt::Display for Hint<'_> {
 }
 
 /// `parts` as one line's text, each set apart from the next by ` · `, a hint included, as
-/// `part` sets a part's subject apart from what it says by `: `. No style guide read covers these
+/// `part` sets a part's subject apart from what it says by `: `. No style guide covers these
 /// separators, so they follow Claude Code's own notices, like `Previous session saved · resume
 /// with: claude --resume <id>`.
 pub fn parts(parts: &[String]) -> String {

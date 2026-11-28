@@ -135,6 +135,38 @@ A wider table shows as a numbered list instead, one item per row with a line for
 With `stream = "line"`, a paragraph shows only once Claude ends it, while the label row says `writing`, but no resize leaves a copy of Claude's text in the scrollback, as [Resizing](#resizing) tells.
 A setting claudio does not know, or a 0, stops claudio with an error that names it.
 
+## Debug log
+
+To see where a session that hangs or misbehaves went wrong, name a file in `CLAUDIO_LOG`, like `CLAUDIO_LOG=/tmp/claudio.log claudio`.
+claudio adds to the end of the file, and stops as it starts when it cannot open it.
+
+The log holds what claudio exchanges with Claude Code and the terminal, one record for each:
+
+- `start`: claudio's version, arguments and process id, the Claude Code it runs, and the terminal
+- `from_claude`: a line Claude Code writes, whole
+- `to_claude`: a line claudio sends Claude Code
+- `claude_code_stderr`: a line of Claude Code's error output
+- `terminal`: a key, paste or resize the terminal sends
+- `phase`: the input line goes to writing, answering or ending
+- `input`: what the session acts on, like a question or the end of a turn
+- `signal`: a signal asks claudio to end
+- `program`: the editor ended
+- `error`: an error claudio shows
+- `claude_code_exit`: Claude Code exited
+
+Each record is a line of JSON that starts with its `time`, its `run`, a random id that keeps apart the runs that add to one file, and its `event`, so `jq` reads it:
+
+```sh
+# The lines Claude Code wrote, as it wrote them
+jq -c 'select(.event == "from_claude") | .body' /tmp/claudio.log
+```
+
+The log changes nothing in how claudio runs, except that writing takes time, and each record reaches the file at once, so it is there even when claudio hangs.
+When a record cannot be written, like on a full disk, the log stops and the conversation says so once, while the session goes on.
+`src/log.rs` tells why each of these is so, and on whose authority.
+
+The log holds the whole conversation and every key you typed, so only you can read a file claudio creates: read a log before you share it.
+
 ## Keys
 
 Keys come in two kinds.

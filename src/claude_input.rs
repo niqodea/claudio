@@ -6,6 +6,7 @@ use std::process::ChildStdin;
 use std::sync::{Arc, Mutex};
 
 use crate::lock;
+use crate::log::{self, Record};
 use crate::protocol::Command;
 
 /// One handle to Claude Code's input for each writer, which each writes whole lines through,
@@ -25,8 +26,10 @@ impl ClaudeInput {
         let Some(input) = input.as_mut() else {
             return Ok(());
         };
+        let line = command.to_line();
+        log::record(&Record::ToClaude(&line));
         match input
-            .write_all(command.to_line().as_bytes())
+            .write_all(line.as_bytes())
             .and_then(|()| input.flush())
         {
             Err(error) if error.kind() != io::ErrorKind::BrokenPipe => {

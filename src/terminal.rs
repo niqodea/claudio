@@ -13,6 +13,7 @@ use termina::{Event, EventReader, Parser, PlatformTerminal, Terminal};
 
 use crate::config::ProseWrap;
 use crate::input_line::{cannot_read_terminal, write_out};
+use crate::log::{self, Record};
 use crate::text::Wrap;
 
 /// Asks whether the terminal wraps a line at spaces, `OSC 2029 ; ?`, which a terminal that can
@@ -168,10 +169,12 @@ impl Events {
 
     /// The next event, which `poll` said is there.
     pub fn read(&mut self) -> io::Result<Event> {
-        match self.typed.pop_front() {
+        let event = match self.typed.pop_front() {
             Some(event) => Ok(event),
             None => self.reader.read(|_| true),
-        }
+        };
+        log::record(&Record::Terminal(&event));
+        event
     }
 }
 

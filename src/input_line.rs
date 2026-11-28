@@ -41,6 +41,7 @@ use crate::keys::{
 };
 use crate::label::{KeyState, MainLabel, Progress, QuestionLabel};
 use crate::limits::{Level, limit_level};
+use crate::log::{self, Record};
 use crate::picker::{self, Cursor, Draft, Form, Move, Pick, question_name, request_name};
 use crate::protocol::Command;
 use crate::render::{Output, Status};
@@ -368,6 +369,7 @@ impl InputLine {
     fn run<R: Keys>(&mut self, reading: &R) -> Result<Outcome<(), R::Effect>, String> {
         let phase = reading.phase();
         let answers = matches!(phase, Phase::Answering(_));
+        log::record(&Record::Phase(&phase));
         lock(&self.shared).phase = phase;
         // What a waiting key loses can change between readings, as with a question that arrives
         self.gate.reset();
@@ -970,6 +972,10 @@ impl InputLine {
         );
         write_out(&out)?;
         let status = run_in_terminal(self.original_settings, command);
+        log::record(&Record::Program {
+            command,
+            status: &status,
+        });
         let mut out = Vec::new();
         // A program that draws on the alternate screen leaves it as it ends
         if self.in_view {

@@ -15,6 +15,7 @@ use std::num::NonZeroUsize;
 use serde_json::{Map, Value};
 
 use crate::cut::cut;
+use crate::log::{self, Record};
 use crate::markdown::{Highlighter, code_span};
 use crate::protocol::{
     Ask, AskKind, Level, Question, SettingsError, State, TaskStatus, ToolResult, ToolUse,
@@ -240,8 +241,12 @@ impl Output {
         }
     }
 
-    /// Takes the text that waits to be printed above the input line.
+    /// Takes the text that waits to be printed above the input line, which ends with the error
+    /// that stopped the debug log, if the log stopped since the last take.
     pub fn take_text(&mut self) -> Text {
+        if let Some(error) = log::take_failure() {
+            self.show_error(&error);
+        }
         std::mem::take(&mut self.text)
     }
 
@@ -734,6 +739,7 @@ impl Output {
 
     /// Shows an error of claudio's, which it words itself.
     pub fn show_error(&mut self, error: &str) {
+        log::record(&Record::Error(error));
         self.show_notice(Notice::new(NoticeMark::Error, error));
     }
 

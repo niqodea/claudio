@@ -22,6 +22,7 @@ mod input_line;
 mod keys;
 mod label;
 mod limits;
+mod log;
 mod markdown;
 mod picker;
 mod protocol;
@@ -56,6 +57,7 @@ use context::Context;
 use input_line::InputLine;
 use keys::{Phase, Writing};
 use limits::{Limits, Source};
+use log::Record;
 use protocol::{Event, State, read_events, repeats_a_message};
 use render::Output;
 use session::{Conversation, Ending, Input};
@@ -276,6 +278,7 @@ pub fn main() -> ExitCode {
         // run() restored the terminal and removed claudio's files as it returned
         Ok(Exit::Signal(signal)) => termination::end_by(signal),
         Err(error) => {
+            log::record(&Record::Error(&error));
             eprintln!("{error}");
             ExitCode::FAILURE
         }
@@ -298,6 +301,7 @@ fn run() -> Result<Exit, String> {
         println!("{USAGE}");
         return Ok(Exit::Code(ExitCode::SUCCESS));
     };
+    log::open()?;
     let program = claude_code::program()?;
     let config = Config::read()?;
     let break_signal = Arc::new(AtomicBool::new(false));
@@ -311,16 +315,7 @@ fn run() -> Result<Exit, String> {
         .ok()
         .filter(|editor| !editor.is_empty())
         .unwrap_or_else(|| "vi".to_string());
-    let mut claude = claude_code::command(&program)
-        .args(&start.options)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        // Its error output reaches the terminal through the output, above the input line
-        .stderr(Stdio::piped())
-        // Keys reach only this process, which turns Ctrl+C into an interrupt of the turn
-        .process_group(0)
-        .spawn()
-        .map_err(|error| format!("cannot start {}: {error}", program.display()))?;
+    let mut claude = spawn_claude(&program, &start.options, prose_wrap)?;
     let to_claude = claude.stdin.take().expect("stdin is piped");
     let from_claude = claude.stdout.take().expect("stdout is piped");
     let errors_from_claude = claude.stderr.take().expect("stderr is piped");
@@ -397,6 +392,31 @@ fn run() -> Result<Exit, String> {
         return Ok(Exit::Signal(signal));
     }
     end(claude, [reader, errors_reader], &shared, result).map(Exit::Code)
+}
+
+/// Starts Claude Code, `program`, with `options`, for a session in a terminal that wraps prose
+/// as `wrap`.
+fn spawn_claude(
+    program: &std::path::Path,
+    options: &[String],
+    wrap: Wrap,
+) -> Result<process::Child, String> {
+    let claude = claude_code::command(program)
+        .args(options)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        // Its error output reaches the terminal through the output, above the input line
+        .stderr(Stdio::piped())
+        // Keys reach only this process, which turns Ctrl+C into an interrupt of the turn
+        .process_group(0)
+        .spawn()
+        .map_err(|error| format!("cannot start {}: {error}", program.display()))?;
+    log::record(&Record::Start {
+        claude_code: program,
+        claude_code_pid: claude.id(),
+        wrap,
+    });
+    Ok(claude)
 }
 
 /// Runs the subcommand of claudio's own that `args` start with, if any, and returns the exit
@@ -522,6 +542,7 @@ fn end(
         .wait()
         .map_err(|error| format!("cannot wait for claude: {error}"))?;
     join(readers);
+    log::record(&Record::ClaudeCodeExit(status));
     let shared = &mut lock(shared);
     let session = (shared.resumable(shared.session_id.as_deref())).map(str::to_string);
     let output = &mut shared.output;
@@ -579,6 +600,7 @@ fn read_claude(from_claude: ChildStdout, shared: &Mutex<Shared>, forward: &dyn F
                 break;
             }
         };
+        log::record(&Record::FromClaude(&line));
         let events = match read_events(&line) {
             Ok(events) => events,
             // Claude Code still runs, so a message claudio cannot read ends no session
@@ -606,6 +628,7 @@ fn read_claude_errors(errors_from_claude: ChildStderr, shared: &Mutex<Shared>) {
                 return;
             }
         };
+        log::record(&Record::ClaudeCodeStderr(&line));
         if !repeats_a_message(&line) {
             lock(shared).output.show_stderr(&line);
         }

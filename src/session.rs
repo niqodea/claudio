@@ -13,6 +13,7 @@ use crate::claude_input::ClaudeInput;
 use crate::input_line::{InputLine, Outcome};
 use crate::keys::{OnEnding, OnMessage, OnQuestion, TurnStop};
 use crate::limits;
+use crate::log::{self, Record};
 use crate::picker::Draft;
 use crate::protocol::{Answer, Ask, AskKind, Command};
 use crate::questions::{Questions, Sent};
@@ -489,14 +490,19 @@ impl Session {
     fn next_input(&self) -> Option<Input> {
         // A break signal raised before the line opens has nothing left to break
         self.break_signal.store(false, Ordering::Relaxed);
-        if self.termination.signal().is_some() {
+        if let Some(signal) = self.termination.signal() {
+            log::record(&Record::Signal(signal));
             return Some(Input::Terminated);
         }
-        match self.inputs.try_recv() {
+        let input = match self.inputs.try_recv() {
             Ok(input) => Some(input),
             Err(TryRecvError::Disconnected) => Some(Input::Closed),
             Err(TryRecvError::Empty) => None,
+        };
+        if let Some(input) = &input {
+            log::record(&Record::Input(input));
         }
+        input
     }
 
     /// Closes the input line once Claude Code ended, so the end of the output takes its place.

@@ -98,7 +98,7 @@ impl Setup {
 }
 
 /// The checks, by setup.
-pub const CHECKS: [Check; 22] = [
+pub const CHECKS: [Check; 25] = [
     Check {
         name: "a slow permission check is told",
         setup: Setup::Hermetic(a_slow_permission_check_is_told),
@@ -182,6 +182,24 @@ pub const CHECKS: [Check; 22] = [
     Check {
         name: "SIGINT stops Claude Code after its input closes",
         setup: Setup::LivePaid(sigint_stops_claude_code_after_its_input_closes),
+    },
+    Check {
+        name: "SIGHUP ends Claude Code and its background tasks",
+        setup: Setup::Hermetic(
+            a_signal_ends_claude_code_and_its_background_tasks::<{ libc::SIGHUP }>,
+        ),
+    },
+    Check {
+        name: "SIGINT ends Claude Code and its background tasks",
+        setup: Setup::Hermetic(
+            a_signal_ends_claude_code_and_its_background_tasks::<{ libc::SIGINT }>,
+        ),
+    },
+    Check {
+        name: "SIGTERM ends Claude Code and its background tasks",
+        setup: Setup::Hermetic(
+            a_signal_ends_claude_code_and_its_background_tasks::<{ libc::SIGTERM }>,
+        ),
     },
     Check {
         name: "the output closes as Claude Code exits",
@@ -1075,6 +1093,11 @@ pub const HELD_COMMAND: &str = "until [ -e released ]; do sleep 0.1; done";
 pub const RELEASE_FILE: &str = "released";
 pub const HELD_TASK_MESSAGE: &str =
     "Run until [ -e released ]; do sleep 0.1; done in the background with Bash";
+/// The message that has Claude run [`HELD_COMMAND`] in the background, after the shell writes
+/// its own process id to [`PID_FILE`], so a check can tell whether the task still runs.
+pub const PID_TASK_MESSAGE: &str =
+    "Run echo $$ > pid; until [ -e released ]; do sleep 0.1; done in the background with Bash";
+pub const PID_FILE: &str = "pid";
 
 /// The message that has Claude stop the task `task_id` with `TaskStop`.
 #[must_use]
@@ -1438,9 +1461,39 @@ pub(crate) fn sigint_stops_claude_code_after_its_input_closes(claude: &Live) -> 
                 .as_array()
                 .is_some_and(|tasks| !tasks.is_empty())
     })?;
-    run.interrupt()?;
+    run.signal(libc::SIGINT)?;
     run.timeout = Duration::from_secs(15);
     run.wait().map_err(|error| format!("after SIGINT, {error}"))
+}
+
+/// Seen with Claude Code and in its code: on `SIGNAL`, Claude Code ends at once, while its input
+/// is still open, and stops its background tasks, in print mode as in its interactive mode.
+pub(crate) fn a_signal_ends_claude_code_and_its_background_tasks<const SIGNAL: libc::c_int>(
+    fake: &Hermetic,
+) -> Result<(), String> {
+    fake.run(|run| {
+        run.send_message(PID_TASK_MESSAGE)?;
+        let task = run.until("the task to write its process id", |run| {
+            let pid = std::fs::read_to_string(run.directory.path().join(PID_FILE)).ok()?;
+            pid.trim().parse::<libc::pid_t>().ok()
+        })?;
+        run.signal(SIGNAL)?;
+        run.wait()
+            .map_err(|error| format!("after the signal, {error}"))?;
+        // SAFETY: kill with signal 0 only checks that the process is there
+        if run
+            .until("the task to end", |_| {
+                (unsafe { libc::kill(task, 0) } == -1).then_some(())
+            })
+            .is_err()
+        {
+            // SAFETY: kill only sends a signal, to the task, which would otherwise run on
+            unsafe { libc::kill(task, libc::SIGKILL) };
+            return Err("the background task outlived Claude Code".to_string());
+        }
+        Ok(Vec::new())
+    })
+    .map(|_| ())
 }
 
 /// Seen with Claude Code: the processes Claude Code starts write to files of their own,
@@ -1800,30 +1853,43 @@ impl Run {
         }
     }
 
-    fn interrupt(&self) -> Result<(), String> {
+    fn signal(&self, signal: libc::c_int) -> Result<(), String> {
         // SAFETY: kill only sends a signal, to a child that this run waits for only once it
         // ends, so its id still names it
-        if unsafe { libc::kill(self.child.id().cast_signed(), libc::SIGINT) } == -1 {
+        if unsafe { libc::kill(self.child.id().cast_signed(), signal) } == -1 {
             return Err(format!(
-                "cannot send SIGINT: {}",
+                "cannot send signal {signal}: {}",
                 std::io::Error::last_os_error()
             ));
         }
         Ok(())
     }
 
-    /// Waits for Claude Code to exit, within the timeout.
-    fn wait(&mut self) -> Result<(), String> {
+    /// Calls `found` every 100 ms until it returns a value, and returns that value, or an error
+    /// that names `what` once the timeout passes.
+    fn until<T>(
+        &mut self,
+        what: &str,
+        found: impl Fn(&mut Self) -> Option<T>,
+    ) -> Result<T, String> {
         let timeout = self.timeout;
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
-            match self.child.try_wait() {
-                Ok(Some(_)) => return Ok(()),
-                Ok(None) => thread::sleep(Duration::from_millis(100)),
-                Err(error) => return Err(format!("cannot wait for Claude Code: {error}")),
+            if let Some(value) = found(self) {
+                return Ok(value);
             }
+            thread::sleep(Duration::from_millis(100));
         }
-        Err(format!("Claude Code still ran after {timeout:?}"))
+        Err(format!("waited {timeout:?} for {what}"))
+    }
+
+    /// Waits for Claude Code to exit, within the timeout.
+    fn wait(&mut self) -> Result<(), String> {
+        let exit = self.until("Claude Code to exit", |run| {
+            run.child.try_wait().transpose()
+        })?;
+        exit.map(|_| ())
+            .map_err(|error| format!("cannot wait for Claude Code: {error}"))
     }
 }
 
@@ -1846,5 +1912,13 @@ mod tests {
             format!("Run {HELD_COMMAND} in the background with Bash")
         );
         assert!(HELD_COMMAND.contains(&format!("-e {RELEASE_FILE} ")));
+    }
+
+    #[test]
+    fn the_pid_task_message_writes_its_pid_then_runs_the_held_command() {
+        assert_eq!(
+            PID_TASK_MESSAGE,
+            format!("Run echo $$ > {PID_FILE}; {HELD_COMMAND} in the background with Bash")
+        );
     }
 }

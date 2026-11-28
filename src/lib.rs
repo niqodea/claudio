@@ -273,23 +273,37 @@ impl Shared {
 /// Runs claudio, with the arguments it was started with, and ends with the exit code it ends
 /// with.
 pub fn main() -> ExitCode {
-    match run() {
-        Ok(Exit::Code(code)) => code,
+    let end = run();
+    // A panic of the main thread skips this record
+    log::record(&Record::End(&end));
+    match end {
+        Ok(Exit::Code(code)) => ExitCode::from(code),
         // run() restored the terminal and removed claudio's files as it returned
-        Ok(Exit::Signal(signal)) => termination::end_by(signal),
+        Ok(Exit::Signal { signal, .. }) => termination::end_by(signal),
         Err(error) => {
-            log::record(&Record::Error(&error));
             eprintln!("{error}");
             ExitCode::FAILURE
         }
     }
 }
 
+/// The exit codes of success and failure, as C's `EXIT_SUCCESS` and `EXIT_FAILURE`, kept as
+/// numbers, which Rust's `ExitCode` does not give back.
+const SUCCESS: u8 = 0;
+const FAILURE: u8 = 1;
+
 /// How claudio ends.
-enum Exit {
-    Code(ExitCode),
+pub(crate) enum Exit {
+    /// With this exit code.
+    Code(u8),
     /// By the signal that asked it to end, once it restored the terminal and removed its files.
-    Signal(std::ffi::c_int),
+    /// The session can fail as the signal comes, like on a read from a terminal the signal
+    /// closed. `error` holds that error, and claudio does not show it, since the terminal can be
+    /// gone.
+    Signal {
+        signal: std::ffi::c_int,
+        error: Option<String>,
+    },
 }
 
 fn run() -> Result<Exit, String> {
@@ -299,7 +313,7 @@ fn run() -> Result<Exit, String> {
     }
     let Some(start) = parse(args)? else {
         println!("{USAGE}");
-        return Ok(Exit::Code(ExitCode::SUCCESS));
+        return Ok(Exit::Code(SUCCESS));
     };
     log::open()?;
     let program = claude_code::program()?;
@@ -386,10 +400,12 @@ fn run() -> Result<Exit, String> {
     let result = conversation
         .run(start.command.as_deref())
         .and_then(|ending| ending.map_or(Ok(()), Ending::run));
-    // A signal skips the end, since the end waits for Claude to finish its work.
-    // Claude Code, its input closed, finishes on its own.
+    // On a signal, claudio skips the end, which waits for Claude to finish its work, and sends
+    // the signal on to Claude Code instead
     if let Some(signal) = termination.signal() {
-        return Ok(Exit::Signal(signal));
+        termination::relay(signal, &claude);
+        let error = result.err();
+        return Ok(Exit::Signal { signal, error });
     }
     end(claude, [reader, errors_reader], &shared, result).map(Exit::Code)
 }
@@ -407,7 +423,9 @@ fn spawn_claude(
         .stdout(Stdio::piped())
         // Its error output reaches the terminal through the output, above the input line
         .stderr(Stdio::piped())
-        // Keys reach only this process, which turns Ctrl+C into an interrupt of the turn
+        // The terminal sends the signal of a key, like Ctrl+C while the editor runs, to its
+        // foreground process group, which is claudio's, so a group of its own keeps that signal
+        // from ending Claude Code's session
         .process_group(0)
         .spawn()
         .map_err(|error| format!("cannot start {}: {error}", program.display()))?;
@@ -421,9 +439,7 @@ fn spawn_claude(
 
 /// Runs the subcommand of claudio's own that `args` start with, if any, and returns the exit
 /// code it ends with.
-fn run_subcommand(
-    args: &mut Peekable<impl Iterator<Item = String>>,
-) -> Result<Option<ExitCode>, String> {
+fn run_subcommand(args: &mut Peekable<impl Iterator<Item = String>>) -> Result<Option<u8>, String> {
     if args.peek().map(String::as_str) == Some(claude_code::INSTALL_COMMAND) {
         if args.nth(1).is_some() {
             return Err(format!(
@@ -432,7 +448,7 @@ fn run_subcommand(
             ));
         }
         claude_code::install()?;
-        return Ok(Some(ExitCode::SUCCESS));
+        return Ok(Some(SUCCESS));
     }
     if args.peek().map(String::as_str) == Some(CHECK_COMMAND) {
         let is_paid = match args.nth(1).as_deref() {
@@ -494,7 +510,7 @@ const CHECK_COMMAND: &str = "check-claude-code";
 
 /// Runs the checks of what claudio assumes of Claude Code against the Claude Code it runs, the
 /// paid ones only when `is_paid`, and fails when one fails.
-fn check_claude_code(is_paid: bool) -> Result<ExitCode, String> {
+fn check_claude_code(is_paid: bool) -> Result<u8, String> {
     let program = claude_code::program()?;
     println!("Checking {}", program.display());
     if is_paid {
@@ -522,11 +538,7 @@ fn check_claude_code(is_paid: bool) -> Result<ExitCode, String> {
             }
         }
     }
-    Ok(if failed == 0 {
-        ExitCode::SUCCESS
-    } else {
-        ExitCode::FAILURE
-    })
+    Ok(if failed == 0 { SUCCESS } else { FAILURE })
 }
 
 /// Ends the session the user or Claude Code ended, or that failed with `result`'s error, and
@@ -537,7 +549,7 @@ fn end(
     readers: [JoinHandle<()>; 2],
     shared: &Mutex<Shared>,
     result: Result<(), String>,
-) -> Result<ExitCode, String> {
+) -> Result<u8, String> {
     let status = claude
         .wait()
         .map_err(|error| format!("cannot wait for claude: {error}"))?;
@@ -550,7 +562,7 @@ fn end(
         Ok(()) => exit_code(status),
         Err(error) => {
             output.show_error(&error);
-            ExitCode::FAILURE
+            FAILURE
         }
     };
     output.show_end(describe_exit(status).as_deref());
@@ -578,13 +590,12 @@ fn describe_exit(status: ExitStatus) -> Option<String> {
 
 /// The status a shell gives for a program that ended as Claude Code did, which the client ends
 /// with, so it passes Claude Code's on.
-fn exit_code(status: ExitStatus) -> ExitCode {
-    let code = status
+fn exit_code(status: ExitStatus) -> u8 {
+    status
         .code()
         .or_else(|| status.signal().map(|signal| 128 + signal))
         .and_then(|code| u8::try_from(code).ok())
-        .unwrap_or(1);
-    ExitCode::from(code)
+        .unwrap_or(FAILURE)
 }
 
 /// Shows what Claude Code reports, notes what its calls hold in the cache, and hands the main

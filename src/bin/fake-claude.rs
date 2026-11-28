@@ -14,7 +14,8 @@
 //! permission check, of a narration and of tasks get those checks' lines, and an interrupt, send
 //! now's too, gets the rest of a call that waits for one. The held command of the checks runs
 //! until its release file appears, and the fake exits only after it ends, as Claude Code waits
-//! for its background tasks once its input closes.
+//! for its background tasks once its input closes. A signal that ends Claude Code ends the fake
+//! by its default action, and the fake's tasks with it, since they run in its process.
 //! `/clear` starts a new session, and `/compact` and `/cost` answer as Claude Code does.
 //! `FAKE_DELAY` is how many seconds each answer waits before it starts, none when unset.
 //! The message `Write a long line` gets a line of 200 words, streamed in two parts: when
@@ -32,6 +33,7 @@ use std::env;
 use std::fs;
 use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
+use std::process;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -208,6 +210,7 @@ impl Fake {
                 return self.send_turn(&lines[..4]);
             }
             contract::HELD_TASK_MESSAGE => return self.send_held_task(),
+            contract::PID_TASK_MESSAGE => return self.send_pid_task(),
             contract::REPLY_OK_MESSAGE => return self.send_turn(&[text_line("ok")]),
             LONG_LINE_MESSAGE => return self.send_long_line(),
             TABLES_MESSAGE => return self.send_turn(&[text_line(TABLES)]),
@@ -330,6 +333,13 @@ impl Fake {
             }
             send_task_end(&end, sends_states);
         }));
+    }
+
+    /// Sends the held command's lines, as [`Self::send_held_task`], after it writes the process
+    /// id of the task, which is the fake's own, since the fake runs its tasks in its process.
+    fn send_pid_task(&mut self) {
+        let _ = fs::write(contract::PID_FILE, process::id().to_string());
+        self.send_held_task();
     }
 
     /// Sends the call that starts `lines`, and keeps the rest for the interrupt that ends it.

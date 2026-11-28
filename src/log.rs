@@ -12,6 +12,16 @@
 //! and nothing else reaches the file. A line from Claude Code stays whole, so a session that
 //! went wrong can be played back.
 //!
+//! Each run ends with one `end` record, written where `main` takes the run's outcome, so no
+//! way the run ends can skip it. A run that gets as far as starting Claude Code also starts with
+//! one `start` record, and one that fails before tells why in its `end`. A panic of the main
+//! thread skips `end`, so each panic gets a `panic` record of its own. A log without an `end`
+//! and without a `panic` means a signal claudio does not catch ended it, like SIGKILL, SIGQUIT
+//! or SIGSEGV. OpenTelemetry asks the same of a span, which is ended on every path, and git's
+//! trace2 ends each run with an `exit` event, or a `signal` event when a signal kills it.
+//! Ref: <https://opentelemetry.io/docs/specs/otel/trace/api/#end>
+//! Ref: <https://git-scm.com/docs/api-trace2>
+//!
 //! The log has no levels, since it is turned on to see everything, as Dave Cheney argues that
 //! few levels are of use.
 //! Ref: <https://dave.cheney.net/2015/11/05/lets-talk-about-logging>
@@ -41,12 +51,12 @@
 //!
 //! claudio hands values to the log, and nothing the log does changes claudio's state, as
 //! OpenTelemetry's rules on errors ask: telemetry must never make the application fail. The
-//! types make this so, rather than care at each call:
+//! types make this so, rather than a check at each call:
 //!
 //! - A [`Record`] only borrows claudio's values, shared, so the log reads them and changes none,
 //!   and it is built from them only when the log writes, so it costs nothing while off.
 //! - [`record`] returns nothing, so no code of claudio's can branch on the log.
-//! - The log keeps its errors to itself and never panics.
+//! - The log returns none of its errors to claudio and never panics.
 //! - The log waits on nothing but its own lock and file: the file is opened nonblocking, so a
 //!   write that would wait, like to a pipe whose reader stopped, fails instead, and no other
 //!   lock is taken while the log's lock is held, so the log's lock is in no deadlock.
@@ -69,20 +79,21 @@
 //! write.
 
 use std::env;
-use std::ffi::c_int;
 use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::unix::fs::OpenOptionsExt;
+use std::panic::{self, PanicHookInfo};
 use std::path::{Path, PathBuf};
 use std::process::{self, Command, ExitStatus};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock, TryLockError};
+use std::thread;
 
 use serde_json::{Map, Value, json};
 
 use crate::keys::Phase;
-use crate::lock;
 use crate::session::Input;
 use crate::text::Wrap;
+use crate::{Exit, lock};
 
 /// The environment variable that names the file of the log, which an empty one leaves off.
 const VARIABLE: &str = "CLAUDIO_LOG";
@@ -109,8 +120,6 @@ pub enum Record<'a> {
     Phase(&'a Phase),
     /// What the session acts on.
     Input(&'a Input),
-    /// A signal asks claudio to end.
-    Signal(c_int),
     /// A program claudio ran in the terminal, like the editor, ended with `status`.
     Program {
         command: &'a Command,
@@ -120,6 +129,10 @@ pub enum Record<'a> {
     Error(&'a str),
     /// Claude Code exited.
     ClaudeCodeExit(ExitStatus),
+    /// claudio ends: with an exit code, by a signal, or with an error.
+    End(&'a Result<Exit, String>),
+    /// A thread panicked.
+    Panic(&'a PanicHookInfo<'a>),
 }
 
 /// The log, once `open` opened it, for every thread.
@@ -139,20 +152,44 @@ pub fn open() -> Result<(), String> {
         )
     })?;
     // A log already open stays, and this one closes
-    let _ = LOG.set(log);
+    if LOG.set(log).is_ok() {
+        record_panics();
+    }
     Ok(())
+}
+
+/// Records each panic, of any thread, before Rust's own panic hook reports it, since a panic can
+/// end claudio before it writes `end`. Rust runs the panic hook before it unwinds.
+/// Ref: <https://doc.rust-lang.org/std/panic/fn.set_hook.html>
+fn record_panics() {
+    let report = panic::take_hook();
+    panic::set_hook(Box::new(move |info| {
+        if let Some(log) = LOG.get() {
+            // The panicking thread can already hold the log's lock, and locking it again would wait
+            // forever
+            let state = match log.state.try_lock() {
+                Ok(state) => Some(state),
+                Err(TryLockError::Poisoned(poisoned)) => Some(poisoned.into_inner()),
+                Err(TryLockError::WouldBlock) => None,
+            };
+            if let Some(mut state) = state {
+                log.write(&mut state, &jiff::Timestamp::now(), &Record::Panic(info));
+            }
+        }
+        report(info);
+    }));
 }
 
 /// Writes `record` to the log, if the log is on.
 pub fn record(record: &Record) {
     if let Some(log) = LOG.get() {
-        log.write(&jiff::Timestamp::now(), record);
+        log.write(&mut lock(&log.state), &jiff::Timestamp::now(), record);
     }
 }
 
 /// The error that stopped the log, the first time it is asked for, and none after. The write
-/// that failed cannot show the error itself, since showing an error records it, which takes the
-/// log's lock that the write holds.
+/// that failed cannot show the error itself: it holds the log's lock, under which no other lock
+/// is taken, and showing an error takes the output's lock.
 pub fn take_failure() -> Option<String> {
     LOG.get()?.take_failure()
 }
@@ -193,9 +230,8 @@ impl Log {
         })
     }
 
-    fn write(&self, time: &jiff::Timestamp, record: &Record) {
-        let mut state = lock(&self.state);
-        let State::Open { file, phase } = &mut *state else {
+    fn write(&self, state: &mut State, time: &jiff::Timestamp, record: &Record) {
+        let State::Open { file, phase } = state else {
             return;
         };
         if let Record::Phase(new) = record {
@@ -259,7 +295,6 @@ fn describe(record: &Record) -> (&'static str, Value) {
         Record::Terminal(Err(error)) => ("terminal", json!({"error": error.to_string()})),
         Record::Phase(phase) => ("phase", json!({"phase": phase_name(phase)})),
         Record::Input(input) => ("input", describe_input(input)),
-        Record::Signal(signal) => ("signal", json!({"signal": signal})),
         Record::Program { command, status } => (
             "program",
             json!({
@@ -274,6 +309,15 @@ fn describe(record: &Record) -> (&'static str, Value) {
         Record::ClaudeCodeExit(status) => {
             ("claude_code_exit", json!({"status": status.to_string()}))
         }
+        Record::End(Ok(Exit::Code(code))) => ("end", json!({"code": code})),
+        Record::End(Ok(Exit::Signal { signal, error })) => {
+            ("end", json!({"signal": signal, "error": error}))
+        }
+        Record::End(Err(error)) => ("end", json!({"error": error})),
+        Record::Panic(info) => (
+            "panic",
+            json!({"thread": thread::current().name(), "message": info.to_string()}),
+        ),
     }
 }
 
@@ -332,6 +376,10 @@ mod tests {
         "2026-11-28T10:15:02.123456789Z".parse().unwrap()
     }
 
+    fn put(log: &Log, record: &Record) {
+        log.write(&mut lock(&log.state), &time(), record);
+    }
+
     fn log_at(path: &Path) -> Log {
         Log::open(path.to_path_buf()).unwrap()
     }
@@ -367,17 +415,40 @@ mod tests {
     }
 
     #[test]
+    fn the_end_tells_the_code_or_the_signal_with_the_error_or_the_error() {
+        let ends = [
+            Ok(Exit::Code(3)),
+            Ok(Exit::Signal {
+                signal: 1,
+                error: Some("e".into()),
+            }),
+            Err("e".into()),
+        ];
+        let fields: Vec<_> = (ends.iter())
+            .map(|end| describe(&Record::End(end)))
+            .collect();
+        assert_eq!(
+            fields,
+            [
+                ("end", json!({"code": 3})),
+                ("end", json!({"signal": 1, "error": "e"})),
+                ("end", json!({"error": "e"})),
+            ]
+        );
+    }
+
+    #[test]
     fn a_phase_is_recorded_only_as_it_changes() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let log = log_at(file.path());
         let writing = Phase::Writing(Writing { waiting: 0 });
-        log.write(&time(), &Record::Phase(&writing));
-        log.write(
-            &time(),
+        put(&log, &Record::Phase(&writing));
+        put(
+            &log,
             &Record::Phase(&Phase::Writing(Writing { waiting: 2 })),
         );
-        log.write(&time(), &Record::Error("e"));
-        log.write(&time(), &Record::Phase(&writing));
+        put(&log, &Record::Error("e"));
+        put(&log, &Record::Phase(&writing));
         let events: Vec<_> = (lines(file.path()).iter())
             .map(|line| line["event"].as_str().unwrap().to_string())
             .collect();
@@ -388,9 +459,9 @@ mod tests {
     fn each_record_of_a_run_names_the_same_run_and_another_run_another() {
         let file = tempfile::NamedTempFile::new().unwrap();
         let (first, second) = (log_at(file.path()), log_at(file.path()));
-        first.write(&time(), &Record::Error("a"));
-        second.write(&time(), &Record::Error("b"));
-        first.write(&time(), &Record::Error("c"));
+        put(&first, &Record::Error("a"));
+        put(&second, &Record::Error("b"));
+        put(&first, &Record::Error("c"));
         let runs: Vec<_> = (lines(file.path()).iter())
             .map(|line| line["run"].as_str().unwrap().to_string())
             .collect();
@@ -403,10 +474,10 @@ mod tests {
         // Every write to /dev/full fails, as on a full disk
         let log = log_at(Path::new("/dev/full"));
         assert_eq!(log.take_failure(), None);
-        log.write(&time(), &Record::Error("a"));
+        put(&log, &Record::Error("a"));
         let failure = log.take_failure().expect("the failure");
         assert!(failure.starts_with("the debug log stopped: cannot write to /dev/full: "));
-        log.write(&time(), &Record::Error("b"));
+        put(&log, &Record::Error("b"));
         assert_eq!(log.take_failure(), None);
     }
 

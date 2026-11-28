@@ -149,10 +149,11 @@ The log holds what claudio exchanges with Claude Code and the terminal, one reco
 - `terminal`: a key, paste or resize the terminal sends
 - `phase`: the input line goes to writing, answering or ending
 - `input`: what the session acts on, like a question or the end of a turn
-- `signal`: a signal asks claudio to end
 - `program`: the editor ended
 - `error`: an error claudio shows
 - `claude_code_exit`: Claude Code exited
+- `end`: claudio ends, with its exit code, or by a signal, like SIGHUP as the terminal closes, or with an error
+- `panic`: a thread of claudio's panicked
 
 Each record is a line of JSON that starts with its `time`, its `run`, a random id that keeps apart the runs that add to one file, and its `event`, so `jq` reads it:
 
@@ -220,7 +221,7 @@ Until the new session starts, Enter and Ctrl+L wait too, since a message sent be
 A boundary, `─── cleared ─── · resume with claudio --resume <id>`, ends the old session and starts the new one, and its command resumes the old one, when the old one holds anything to resume.
 When claudio ends, the session closes the same way, with `─── ended ───`.
 Closing the terminal, or `kill`, ends claudio at once, without that boundary.
-Claude Code then finishes its turn and its background tasks on its own, out of view.
+It ends Claude Code too, which stops Claude's turn and Claude Code's background tasks, as closing the terminal of an interactive Claude Code does.
 Text you send that starts with `/` reaches Claude as written, so a `/clear` you type is a message like any other.
 
 Ctrl+C stops what the label row says the session waits on, and Ctrl+K stops everything; where the two are the same, as while a clear or the end waits, both act, and Ctrl+C does so on its first press, as [clig.dev](https://clig.dev/#signals-and-control-characters) asks of a program that waits for its clean-up.

@@ -5,7 +5,8 @@
 //!   SIGHUP as it closes, and `kill` sends SIGTERM by default. claudio catches all three. It ends
 //!   the session as when Claude Code ends, gives the terminal back its settings and modes, and
 //!   removes the file of the full view. Then it ends by the same signal, with the signal's default
-//!   action, so whoever started it sees which signal ended it.
+//!   action, so whoever started it sees which signal ended it. Before claudio gives the terminal
+//!   back, it sends the signal on to Claude Code, as [`relay`] tells.
 //! - SIGQUIT keeps its default action. It ends claudio with a core dump, and leaves claudio's
 //!   files in place to look at with it.
 //! - SIGKILL cannot be caught. It leaves the file of the full view behind.
@@ -30,6 +31,7 @@
 
 use std::ffi::c_int;
 use std::io;
+use std::process::Child;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -67,6 +69,22 @@ impl Termination {
             signal => c_int::try_from(signal).ok(),
         }
     }
+}
+
+/// Relays `signal`, which ends claudio, to Claude Code, `claude`, so that Claude Code ends its
+/// session and stops its background tasks, as it does when the signal reaches it directly. Claude
+/// Code runs in a process group of its own, which a signal sent to claudio's group, like the
+/// terminal's SIGHUP as it closes, does not reach. sudo relays the signals it gets to the command
+/// it runs, and GNU timeout forwards HUP, INT and TERM to its command, for the same reason. An
+/// error from kill is ignored, since claudio ends anyway.
+/// Ref: <https://www.man7.org/linux/man-pages/man8/sudo.8.html>, "Signal handling"
+/// Ref: <https://www.gnu.org/software/coreutils/manual/html_node/timeout-invocation.html>
+///
+/// Undocumented: [`crate::contract::a_signal_ends_claude_code_and_its_background_tasks`]
+pub fn relay(signal: c_int, claude: &Child) {
+    // SAFETY: kill only sends a signal. The id still names Claude Code's process, which no one
+    // has waited for yet, so the system keeps its id
+    unsafe { libc::kill(claude.id().cast_signed(), signal) };
 }
 
 /// Ends claudio by `signal`, with the signal's default action, once claudio restored the terminal

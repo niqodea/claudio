@@ -490,14 +490,14 @@ impl Session {
     fn next_input(&self) -> Option<Input> {
         // A break signal raised before the line opens has nothing left to break
         self.break_signal.store(false, Ordering::Relaxed);
-        if let Some(signal) = self.termination.signal() {
-            log::record(&Record::Signal(signal));
-            return Some(Input::Terminated);
-        }
-        let input = match self.inputs.try_recv() {
-            Ok(input) => Some(input),
-            Err(TryRecvError::Disconnected) => Some(Input::Closed),
-            Err(TryRecvError::Empty) => None,
+        let input = if self.termination.signal().is_some() {
+            Some(Input::Terminated)
+        } else {
+            match self.inputs.try_recv() {
+                Ok(input) => Some(input),
+                Err(TryRecvError::Disconnected) => Some(Input::Closed),
+                Err(TryRecvError::Empty) => None,
+            }
         };
         if let Some(input) = &input {
             log::record(&Record::Input(input));

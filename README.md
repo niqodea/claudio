@@ -1,6 +1,6 @@
 # claudio
 
-Claude Code with plain terminal I/O, and no full-screen app.
+Claude Code with plain terminal I/O, the Unix way.
 
 ```
 ››

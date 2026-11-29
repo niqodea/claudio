@@ -36,6 +36,7 @@ mod terminal;
 mod termination;
 mod text;
 mod vi;
+mod word_class;
 mod wording;
 mod work;
 mod wrap;

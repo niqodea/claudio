@@ -10,9 +10,9 @@ Below the conversation sit a label row and a small input box.
 
 - **Plain scrollback**: you scroll, search and copy the conversation with your terminal's own keys, even after you quit.
 - **Built around vi**: vim's keys run the whole interface, like `:` for Claude Code's commands.
-- **No eye candy**: nothing spins or flashes to pull your eyes from what you read.
-- **Your plan, not API prices**: claudio runs the official Claude Code, which you sign in to yourself, so your Claude subscription pays, where third-party tools need an API key.
+- **A calm screen**: nothing on screen moves unless there is something new to read.
 - **Word wrap that survives a resize**: with [a patched tmux](https://github.com/niqodea/tmux/compare/7bc2715e...e0253c9c), Claude's prose wraps at spaces, and each line still copies whole and wraps again when you resize.
+- **Your plan, not API prices**: claudio runs the official Claude Code, which you sign in to yourself, so your Claude subscription pays, where third-party tools need an API key.
 
 ## Install
 
@@ -46,7 +46,7 @@ For anything claudio lacks, `claudio claude run --resume <id>` opens the same se
 ## Good to know
 
 - claudio is not made or endorsed by Anthropic.
-- claudio relies on how Claude Code behaves, and some of that behavior is undocumented. So claudio runs only the version of Claude Code it was checked against. A newer Claude Code reaches you with claudio's next release.
+- claudio runs only the Claude Code version it was checked against, since it relies on undocumented behavior. Newer versions come with claudio's releases.
 - claudio is tested in tmux. Other terminals may work, but resizing the window may leave stray copies of the input box in your scrollback.
 
 ## Learn more

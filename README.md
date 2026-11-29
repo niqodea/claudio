@@ -104,7 +104,7 @@ The tests come in kinds by what they need to run, as [Software Engineering at Go
 | unit | `#[test]` in `src` | nothing | `cargo test` |
 | integration | `tests/fake_claude.rs` | the fake Claude Code, which Cargo builds | `cargo test` |
 | in a terminal | the other files of `tests` | tmux 3.8 or later | `cargo test --features tmux` |
-| against Vim | the comparison of the vi keys in `src/vi.rs` | Vim | `cargo test --features vim` |
+| against Vim | the comparison of the vi keys in `src/vi.rs` | Vim 9.1.1780 or later | `cargo test --features vim` |
 | contract | `src/contract.rs` | the Claude Code that claudio runs | `claudio check-claude-code` |
 
 The unit and integration tests are Rust's own two kinds, [test organization](https://doc.rust-lang.org/book/ch11-03-test-organization.html) in its book.

@@ -41,14 +41,17 @@
 //! accepting a suggestion with `forward-char` and `forward-word`
 //!
 //! Known differences from vim:
-//! - What makes a word: vim gives CJK text and emoji classes of their own, and takes the
-//!   Latin-1 letters by its 'iskeyword', which `class` does not follow
+//! - vim treats a letter and the accents written after it, like `e` and U+0301, as one
+//!   character, and its motions move over them together. Here they are separate characters, so
+//!   a motion like `l` or `e` can stop on the accent alone
 //! - `$` in visual mode selects the line break in vim, and here stops at the last character
 //! - The motions other than the word motions, and the text objects, are written from vim's
 //!   help rather than ported, and Ctrl+W in insert mode uses `b`, where vim has a function of
 //!   its own
 
 use termina::event::{KeyCode, KeyEvent, Modifiers};
+
+use crate::word_class::{self, Class};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
@@ -1375,22 +1378,13 @@ fn is_in_indent(text: &[char], at: usize) -> bool {
         .all(|&character| matches!(character, ' ' | '\t'))
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Class {
-    Blank,
-    Word,
-    Punctuation,
-}
-
-/// Whether `character` is whitespace, part of a word, or punctuation. A WORD is anything but
-/// whitespace.
+/// The class of `character` for a word motion, or for a WORD motion when `is_big`, where every
+/// character but a blank is `Word`.
 fn class(character: char, is_big: bool) -> Class {
-    if character.is_whitespace() {
-        Class::Blank
-    } else if is_big || character.is_alphanumeric() || character == '_' {
-        Class::Word
-    } else {
-        Class::Punctuation
+    match word_class::class(character) {
+        Class::Blank => Class::Blank,
+        _ if is_big => Class::Word,
+        class => class,
     }
 }
 
@@ -2298,6 +2292,25 @@ mod tests {
         ("foo   \nbar", "2w"),
         ("foo\n\n\nbar", "e"),
         ("foo\n\n\nbar", "w"),
+        // The class of each character, as vim gives it
+        ("cafe\u{301} bar", "w"),
+        ("2×3 x", "w"),
+        ("x² y", "w"),
+        ("ℕ1 y", "w"),
+        ("ª1 y", "w"),
+        ("hi😀! x", "w"),
+        ("hi😀! x", "2w"),
+        ("hi😀! x", "$b"),
+        ("日本語テキスト x", "w"),
+        ("日本語テキスト x", "e"),
+        ("食べる x", "w"),
+        ("한국어abc x", "w"),
+        ("a\u{200b}b", "w"),
+        ("a\u{85}b", "w"),
+        ("→x", "w"),
+        ("x⁰ y", "w"),
+        ("x₀⁰ y", "w"),
+        ("日本語テキスト x", "W"),
         ("foo\n\n\nbar", "ww"),
         ("foo\n\n\nbar", "Gbb"),
         ("foo\n\n\nbar", "Gb"),
@@ -2484,23 +2497,23 @@ mod tests {
                 character => character.to_string(),
             })
             .collect();
-        let output = std::process::Command::new("vim")
-            .args([
-                "--clean",
-                "-es",
-                "-c",
-                "set autoindent",
-                "-c",
-                &format!("call setline(1, [{}])", lines.join(", ")),
-                "-c",
-                &format!("call feedkeys(\"{keys}\", 'tx')"),
-                "-c",
-                "call writefile(getline(1, '$') + [line('.') . ' ' . col('.'), getregtype('\"')], '/dev/stdout')",
-                "-c",
-                "qa!",
-            ])
-            .output()
-            .expect("vim runs");
+        run_vim(&[
+            "set autoindent",
+            &format!("call setline(1, [{}])", lines.join(", ")),
+            &format!("call feedkeys(\"{keys}\", 'tx')"),
+            "call writefile(getline(1, '$') + [line('.') . ' ' . col('.'), getregtype('\"')], '/dev/stdout')",
+        ])
+    }
+
+    /// Runs Vim's Ex `commands` in its silent Ex mode, without the user's config, and returns
+    /// what they write to its output.
+    fn run_vim(commands: &[&str]) -> String {
+        let mut vim = std::process::Command::new("vim");
+        vim.args(["--clean", "-es"]);
+        for command in commands.iter().chain(&["qa!"]) {
+            vim.args(["-c", command]);
+        }
+        let output = vim.output().expect("vim runs");
         String::from_utf8_lossy(&output.stdout).into_owned()
     }
 
@@ -2521,7 +2534,11 @@ mod tests {
             editor.press(&event);
         }
         let line = line_of(&editor.text, editor.cursor) + 1;
-        let column = editor.cursor - line_start(&editor.text, editor.cursor) + 1;
+        // Vim counts the column in bytes
+        let column = (editor.text[line_start(&editor.text, editor.cursor)..editor.cursor].iter())
+            .map(|character| character.len_utf8())
+            .sum::<usize>()
+            + 1;
         let register = match (editor.register.is_linewise, editor.register.text.is_empty()) {
             (true, _) => "V",
             (false, false) => "v",
@@ -2536,6 +2553,15 @@ mod tests {
         ignore = "runs Vim, which the vim feature turns on"
     )]
     fn the_editor_does_what_vim_does() {
+        let patch = word_class::VIM_PATCH;
+        let has_patch = run_vim(&[&format!(
+            "call writefile([has('patch-{patch}')], '/dev/stdout')"
+        )]);
+        assert_eq!(
+            has_patch.trim(),
+            "1",
+            "the comparison needs Vim {patch} or later, whose word classes claudio ports"
+        );
         let mismatches: Vec<String> = VIM_CASES
             .iter()
             .filter_map(|&(text, keys)| {

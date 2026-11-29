@@ -1,27 +1,42 @@
 # claudio
 
-Claude Code that prints to your normal scrollback. No full-screen TUI.
+Claude Code with plain terminal I/O, and no full-screen app.
 
-claudio runs Claude Code and writes the conversation to your terminal as plain output, like any command-line program.
-You type in a small input box at the bottom.
+```
+››
+Why can't users sign up with a plus in their email?
+‹‹
+○ #00 Read: `app/signup.py`
+✓ #00 Read: import re (+40 lines)
 
-## Why claudio
+‹‹
+The email check rejects a + before the @, so I'd allow it.
+›› T1 S0 W1 │ Y0 B0 A0 │ idle                                 I
+Go ahead, and add a test for it
+~
+~
+```
 
-- **Your terminal works as usual.** The conversation is ordinary scrollback, so you scroll, search and copy it with your terminal's own keys, and it stays after you quit. Ctrl+O shows anything that was cut short.
-- **Questions wait for you.** Claude's questions, plans and permission requests wait in a queue until you open them with Ctrl+Y, so you can keep typing your next message.
-- **Vi keys in the input box**, and Ctrl+E opens your message in `$EDITOR`.
-- **Costly keys take two presses.** A key that would lose something names the loss and waits for a second press. For example, a message sent after a long pause costs more, since Claude Code has to cache the whole conversation again, so Enter then needs a second press.
-- **Your own subscription.** claudio runs Claude Code as Anthropic publishes it, and you sign in through Claude Code itself. claudio never reads or stores your login.
+The conversation goes to your terminal's scrollback like any program's output.
+Below it sit a label row, which says what Claude does, and a small input box.
 
-## Before you use it
+## Highlights
 
-- claudio is not made or endorsed by Anthropic.
-- It relies on how Claude Code behaves, and some of that behavior is not documented. So it runs only the version of Claude Code it was checked against. A newer Claude Code reaches you with claudio's next release.
-- It runs on Linux and macOS, and is tested in tmux. Other terminals may work, but resizing the window may leave stray copies of the input box in your scrollback.
+- **Plain scrollback**: you scroll, search and copy the conversation with your terminal's own keys, even after you quit.
+- **A searchable full view**: Ctrl+O opens the whole conversation in `less`, subagents' calls included.
+- **Typing while Claude works**: a message you send moves Claude's running tools to the background, and Claude reads it at once.
+- **Built around vi**: vim's keys run the whole interface, like `:` for Claude Code's commands.
+- **No eye candy**: one plain row says what Claude does, and nothing spins or flashes to pull your eyes from what you read.
+- **Questions that wait**: Claude's questions, plans and permission requests wait until you open them, so your typing never answers one.
+- **No costly slips**: a key that would lose something, or a message that would cache the whole conversation again, asks for a second press.
+- **Your plan, not API prices**: claudio runs the official Claude Code, which you sign in to yourself, so your Claude subscription pays, where third-party tools need an API key.
+- **Word wrap that survives a resize**: with [a patched tmux](https://github.com/niqodea/tmux/compare/7bc2715e...e0253c9c), Claude's prose wraps at spaces, and each line still copies whole and wraps again when you resize.
 
 ## Install
 
-claudio needs [Rust](https://rustup.rs). Build it, then download the Claude Code it runs:
+claudio runs on Linux and macOS.
+It needs Rust, which [rustup](https://rustup.rs) installs.
+Build claudio, download the Claude Code it runs, and sign in to your Claude account:
 
 ```sh
 git clone https://github.com/niqodea/claudio
@@ -30,34 +45,35 @@ claudio claude install
 claudio claude run auth login
 ```
 
-## Get started
-
 `claudio claude run` runs claudio's own Claude Code with the arguments that follow, so you need no other.
 
-Run `claudio` in your project, like you would run `claude`.
-Type your message and press Enter.
+## Get started
 
-These keys cover most of a session:
+Run `claudio` in your project, type your message and press Enter.
+The input box starts in insert mode, and Esc takes you to normal mode, as in vi.
+You can type your next message while Claude works.
+Ctrl+C stops Claude's turn.
 
-| Key     | Does                                        |
-| ------- | ------------------------------------------- |
-| Enter   | sends your message                          |
-| Ctrl+C  | stops Claude's turn                         |
-| Ctrl+Y  | opens Claude's questions                    |
-| Ctrl+O  | shows the whole conversation                |
-| Ctrl+L  | starts a fresh session, keeping your text   |
-| Ctrl+D  | ends the session                            |
-| Esc `:` | runs a Claude Code command, like `compact`  |
+When Claude asks something, the label row says what it asks, like `asking to run Bash`.
+Ctrl+Y opens the question.
+There, `j` and `k` move between the options, and Enter picks one.
 
-To pick up a session later, run the command claudio prints when it ends, like `claudio --resume <id>`.
-For anything claudio lacks, `claudio claude run --resume <id>` opens the same session in Claude Code.
+Ctrl+D ends the session.
+The last line prints the command that resumes the session later.
+For anything claudio lacks, `claudio claude run --resume <id>` opens the same session in Claude Code's own interface.
+
+## Good to know
+
+- claudio is not made or endorsed by Anthropic.
+- claudio relies on how Claude Code behaves, and some of that behavior is undocumented. So claudio runs only the version of Claude Code it was checked against. A newer Claude Code reaches you with claudio's next release.
+- claudio is tested in tmux. Other terminals may work, but resizing the window may leave stray copies of the input box in your scrollback.
 
 ## Learn more
 
-- [User guide](docs/guide.md): every key, command, setting and color
-- [Design](docs/design.md): the decisions that shape all of claudio
-- [Contributing](CONTRIBUTING.md): where a reason goes, and the tests
+- [The user guide](docs/guide.md) has every key, command and color, and the settings of claudio's config file.
+- [The design document](docs/design.md) has the decisions that shape all of claudio.
+- [The contributing guide](CONTRIBUTING.md) says where each fact goes and how to run the tests.
 
 ## License
 
-[MIT](LICENSE)
+claudio is under the [MIT License](LICENSE).

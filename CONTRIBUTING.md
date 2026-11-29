@@ -7,6 +7,7 @@ Each decision is written down once, where someone changing the code will see it:
 - A decision that affects one part of the code goes in that code's comment, on the item it explains.
 - A decision that shapes all of claudio, rather than one part of the code, goes in [`docs/design.md`](docs/design.md).
 - What users see goes in [`docs/guide.md`](docs/guide.md), without the reasons.
+- [`README.md`](README.md) holds only what a new user needs to decide to try claudio, install it and get through a first session. Its highlights are what sets claudio apart. Every other fact it links to in the guide, rather than repeating it.
 
 A reason states a fact that holds on its own, never which other code relies on it.
 Where another place needs the same reason, it points to the one place that holds it, rather than repeating it.

@@ -2,8 +2,8 @@
 //! an input line that stays open for each message, and for each answer when a tool asks for
 //! one.
 //!
-//! Arguments are passed on to `claude`, like `--resume <session>`, except for `claudio
-//! install-claude-code`, which installs the Claude Code that claudio runs.
+//! Arguments are passed on to `claude`, like `--resume <session>`, except for claudio's
+//! subcommands, like `claudio claude install`, which installs the Claude Code that claudio runs.
 //!
 //! The `claude -p` the client starts is all it knows of Claude Code: what it writes, its error
 //! output and its exit. The client reads nothing else of Claude Code's, like its transcript
@@ -441,25 +441,37 @@ fn spawn_claude(
 /// Runs the subcommand of claudio's own that `args` start with, if any, and returns the exit
 /// code it ends with.
 fn run_subcommand(args: &mut Peekable<impl Iterator<Item = String>>) -> Result<Option<u8>, String> {
-    if args.peek().map(String::as_str) == Some(claude_code::INSTALL_COMMAND) {
-        if args.nth(1).is_some() {
-            return Err(format!(
-                "claudio {} takes no arguments",
-                claude_code::INSTALL_COMMAND
-            ));
+    if args.peek().map(String::as_str) != Some(claude_code::GROUP) {
+        return Ok(None);
+    }
+    let group = claude_code::GROUP;
+    args.next();
+    match args.next().as_deref() {
+        Some(claude_code::INSTALL) => {
+            if args.next().is_some() {
+                return Err(format!(
+                    "claudio {group} {} takes no arguments",
+                    claude_code::INSTALL
+                ));
+            }
+            claude_code::install()?;
+            Ok(Some(SUCCESS))
         }
-        claude_code::install()?;
-        return Ok(Some(SUCCESS));
+        Some(CHECK) => {
+            let is_paid = match args.next().as_deref() {
+                None => false,
+                Some("--paid") if args.next().is_none() => true,
+                Some(_) => return Err(format!("usage: claudio {group} {CHECK} [--paid]")),
+            };
+            check_claude_code(is_paid).map(Some)
+        }
+        Some(claude_code::RUN) => {
+            let program = claude_code::program()?;
+            Err(claude_code::run(&program, args))
+        }
+        Some(command) => Err(format!("unknown command {group} {command}\n{USAGE}")),
+        None => Err(format!("{group} takes a command\n{USAGE}")),
     }
-    if args.peek().map(String::as_str) == Some(CHECK_COMMAND) {
-        let is_paid = match args.nth(1).as_deref() {
-            None => false,
-            Some("--paid") if args.next().is_none() => true,
-            Some(_) => return Err(format!("usage: claudio {CHECK_COMMAND} [--paid]")),
-        };
-        return check_claude_code(is_paid).map(Some);
-    }
-    Ok(None)
 }
 
 /// How claudio starts the session, by its arguments.
@@ -486,8 +498,9 @@ const CLAUDE_OPTIONS: [&str; 3] = ["--resume", "--settings", "--plugin-dir"];
 
 const USAGE: &str = "\
 usage: claudio [--resume <id>] [--settings <file>] [--plugin-dir <dir>] [--command <command>]
-       claudio install-claude-code
-       claudio check-claude-code [--paid]";
+       claudio claude install
+       claudio claude check [--paid]
+       claudio claude run [<argument>...]";
 
 /// Reads how to start the session from claudio's arguments, or none when they ask for the usage.
 fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Start>, String> {
@@ -515,8 +528,8 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Option<Start>, String
     Ok(Some(start))
 }
 
-/// The subcommand that checks what claudio assumes of Claude Code.
-const CHECK_COMMAND: &str = "check-claude-code";
+/// The subcommand of [`claude_code::GROUP`] that checks what claudio assumes of Claude Code.
+const CHECK: &str = "check";
 
 /// Runs the checks of what claudio assumes of Claude Code against the Claude Code it runs, the
 /// paid ones only when `is_paid`, and fails when one fails.
@@ -709,6 +722,19 @@ mod tests {
         for args in [&["--resume"][..], &["--command", ""]] {
             let error = parse_args(args).expect_err("a missing value");
             assert!(error.starts_with(&format!("{} takes a value\n", args[0])));
+        }
+    }
+
+    #[test]
+    fn the_group_of_claude_code_needs_a_command_it_knows() {
+        for (args, start) in [
+            (&["claude"][..], "claude takes a command\n"),
+            (&["claude", "update"], "unknown command claude update\n"),
+        ] {
+            let mut args = args.iter().map(ToString::to_string).peekable();
+            let error = run_subcommand(&mut args).expect_err("no command it knows");
+            assert!(error.starts_with(start));
+            assert!(error.ends_with(USAGE));
         }
     }
 

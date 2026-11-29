@@ -2,7 +2,7 @@
 //! were checked against, in claudio's own data directory. A `claude` the user runs apart from
 //! claudio keeps its own version, so updating it never changes how claudio works.
 //!
-//! claudio only runs its copy, and `claudio install-claude-code` installs it, as
+//! claudio only runs its copy, and `claudio claude install` installs it, as
 //! `playwright install` installs the browser builds a Playwright release runs.
 //! Ref: <https://playwright.dev/docs/browsers>, on Playwright's own copies of browsers
 //!
@@ -16,6 +16,7 @@ use std::env;
 use std::fs;
 use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -47,8 +48,13 @@ const CHECKSUMS: [(&str, &str); 4] = [
     ),
 ];
 
-/// The subcommand that installs the copy.
-pub const INSTALL_COMMAND: &str = "install-claude-code";
+/// The group of claudio's subcommands that act on the Claude Code it runs, each a verb after
+/// the group's noun, as in `docker image ls` and `rustup toolchain install`.
+/// Ref: <https://clig.dev/#subcommands>
+pub const GROUP: &str = "claude";
+
+/// The subcommand of [`GROUP`] that installs the copy.
+pub const INSTALL: &str = "install";
 
 /// The variable that names another Claude Code to run instead, like a newer one to try before
 /// claudio is checked against it, which a warning then names.
@@ -62,35 +68,55 @@ pub fn program() -> Result<PathBuf, String> {
     let path = copy_path()?;
     if !path.exists() {
         return Err(format!(
-            "Claude Code {VERSION} is missing: claudio {INSTALL_COMMAND} installs it"
+            "Claude Code {VERSION} is missing: claudio {GROUP} {INSTALL} installs it"
         ));
     }
     Ok(path)
 }
 
+/// The subcommand of [`GROUP`] that runs claudio's Claude Code with the arguments that follow,
+/// like `claudio claude run auth login`, as `uv run` and `bundle exec` run the version a project
+/// pins. So no `claude` is needed apart from claudio's.
+/// Ref: <https://bundler.io/man/bundle-exec.1.html>
+pub const RUN: &str = "run";
+
+/// Replaces claudio's process with `program` run with `args`. Claude Code then owns the
+/// terminal, its signals and the exit code, as if the user ran it directly. Returns only the
+/// error of a program that cannot start.
+pub fn run(program: &Path, args: impl IntoIterator<Item = String>) -> String {
+    let mut command = Command::new(program);
+    command.args(args);
+    keep_version(&mut command);
+    let error = command.exec();
+    format!("cannot start {}: {error}", program.display())
+}
+
+/// Turns off Claude Code's updates, so the copy keeps the version claudio was checked against.
+/// Ref: <https://code.claude.com/docs/en/settings#environment-variables>
+fn keep_version(command: &mut Command) {
+    command.env("DISABLE_AUTOUPDATER", "1");
+}
+
 /// The command that runs `program` as claudio talks to it, in stream-json both ways.
 pub fn command(program: &Path) -> Command {
     let mut command = Command::new(program);
-    command
-        .args([
-            // TODO: Pass what turns bare mode off once `--bare` is the default for `--print`,
-            // which Claude Code's docs announce. Bare mode ignores the subscription's login, as
-            // well as CLAUDE.md files, hooks, plugins and auto-memory.
-            // Ref: <https://code.claude.com/docs/en/headless#start-faster-with-bare-mode>
-            "--print",
-            "--input-format",
-            "stream-json",
-            "--output-format",
-            "stream-json",
-            // stream-json output needs it
-            "--verbose",
-            "--include-partial-messages",
-            "--permission-prompt-tool",
-            "stdio",
-        ])
-        // The copy keeps the version claudio was checked against
-        // Ref: <https://code.claude.com/docs/en/settings#environment-variables>
-        .env("DISABLE_AUTOUPDATER", "1");
+    command.args([
+        // TODO: Pass what turns bare mode off once `--bare` is the default for `--print`,
+        // which Claude Code's docs announce. Bare mode ignores the subscription's login, as
+        // well as CLAUDE.md files, hooks, plugins and auto-memory.
+        // Ref: <https://code.claude.com/docs/en/headless#start-faster-with-bare-mode>
+        "--print",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        // stream-json output needs it
+        "--verbose",
+        "--include-partial-messages",
+        "--permission-prompt-tool",
+        "stdio",
+    ]);
+    keep_version(&mut command);
     send_session_state(&mut command);
     command
 }

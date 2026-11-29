@@ -13,8 +13,9 @@
 
 ```
 usage: claudio [--resume <id>] [--settings <file>] [--plugin-dir <dir>] [--command <command>]
-       claudio install-claude-code
-       claudio check-claude-code [--paid]
+       claudio claude install
+       claudio claude check [--paid]
+       claudio claude run [<argument>...]
 ```
 
 claudio runs Claude Code in its non-interactive mode, `claude -p`.
@@ -27,16 +28,20 @@ You write the command without its `/`, as on the [command line](#commands), like
 ### Its own Claude Code
 
 claudio runs its own copy of Claude Code, of the one version it was checked against.
-`claudio install-claude-code` downloads that copy, checks its sha256, and removes the copies of other versions.
+`claudio claude install` downloads that copy, checks its sha256, and removes the copies of other versions.
 The copy goes into `claudio/claude-code` in `$XDG_DATA_HOME`, or in `~/.local/share` when that is unset.
 The copy never updates itself.
 A `claude` you run apart from claudio keeps its own version.
+
+`claudio claude run` runs that copy with the arguments that follow, as if you ran `claude` with them.
+You need no other Claude Code.
+You sign in with `claudio claude run auth login`, and `claudio claude run --resume <id>` opens a session in the interactive Claude Code.
 
 To try another Claude Code, name it in `CLAUDIO_CLAUDE`, like `CLAUDIO_CLAUDE=claude claudio`.
 When its version is not the one claudio was checked against, claudio warns in orange as it starts.
 When Claude Code refuses claudio's request for the context's usage, or answers it in a shape claudio cannot read, claudio stops as it starts and says why.
 
-`claudio check-claude-code` runs the contract checks, which tell whether a Claude Code still works with claudio.
+`claudio claude check` runs the contract checks, which tell whether a Claude Code still works with claudio.
 It checks the Claude Code that claudio runs, or the one `CLAUDIO_CLAUDE` names.
 The checks that have Claude answer run only with `--paid`, on the cheapest model, and cost a few cents in all.
 

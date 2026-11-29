@@ -24,10 +24,10 @@ Most need nothing, and give the same result everywhere:
 | Kind | Where | Needs | Runs with |
 | --- | --- | --- | --- |
 | unit | `#[test]` in `src` | nothing | `cargo test` |
-| integration | `tests/fake_claude.rs` | the fake Claude Code, which Cargo builds | `cargo test` |
+| integration | `tests/fake_claude.rs` and `tests/run_claude_code.rs` | claudio and the fake Claude Code, which Cargo builds | `cargo test` |
 | in a terminal | the other files of `tests` | tmux 3.8 or later | `cargo test --features tmux` |
 | against Vim | the comparison of the vi keys in `src/vi.rs` | Vim 9.1.1780 or later | `cargo test --features vim` |
-| contract | `src/contract.rs` | the Claude Code that claudio runs | `claudio check-claude-code` |
+| contract | `src/contract.rs` | the Claude Code that claudio runs | `claudio claude check` |
 
 `./install-test-deps` installs tmux and Vim into `test-deps`, which git ignores.
 It builds Vim from source, which needs a C compiler and ncurses.

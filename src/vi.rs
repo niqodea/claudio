@@ -44,7 +44,6 @@
 //! - vim treats a letter and the accents written after it, like `e` and U+0301, as one
 //!   character, and its motions move over them together. Here they are separate characters, so
 //!   a motion like `l` or `e` can stop on the accent alone
-//! - `$` in visual mode selects the line break in vim, and here stops at the last character
 //! - The motions other than the word motions, and the text objects, are written from vim's
 //!   help rather than ported, and Ctrl+W in insert mode uses `b`, where vim has a function of
 //!   its own
@@ -96,8 +95,8 @@ pub struct Editor {
     state: State,
     /// The keys of the command being typed in normal or visual mode.
     keys: Vec<Key>,
-    /// The column `j` and `k` keep across lines of other lengths.
-    column: Option<usize>,
+    /// None after any command other than `j`, `k` and `$`.
+    goal: Option<Goal>,
     register: Register,
     /// The text before each change, the latest last. The text is a short message virtually all
     /// the time, so a whole copy of it per change costs nothing worth saving.
@@ -110,6 +109,13 @@ pub struct Editor {
     last_find: Option<(Find, char)>,
     /// The last change, which `.` repeats.
     last_change: Option<Change>,
+}
+
+/// Where `j` and `k` keep the cursor across lines of other lengths, as vim's `curswant`.
+#[derive(Clone, Copy)]
+enum Goal {
+    Column(usize),
+    LineEnd,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -289,7 +295,7 @@ impl Editor {
             suggestion: Vec::new(),
             state: State::Insert(Session::default()),
             keys: Vec::new(),
-            column: None,
+            goal: None,
             register: Register::default(),
             undo: Vec::new(),
             redo: Vec::new(),
@@ -526,8 +532,11 @@ impl Editor {
             Command::Repeat(count) => self.repeat(count),
             Command::Cancel => {}
         }
-        if !matches!(command, Command::Move(Motion::Down | Motion::Up, _)) {
-            self.column = None;
+        if !matches!(
+            command,
+            Command::Move(Motion::Down | Motion::Up | Motion::LineEnd, _)
+        ) {
+            self.goal = None;
         }
         if is_change(command) {
             let change = Change {
@@ -876,18 +885,38 @@ impl Editor {
     }
 
     /// Notes what `motion` leaves for the motions after it, before it runs: the find that `;` and
-    /// `,` repeat, and the column that `j` and `k` keep.
+    /// `,` repeat, and where `j` and `k` keep the cursor.
+    /// Ref: `nv_dollar` in vim's src/normal.c, on `$` keeping the cursor at the end of the line
     fn remember(&mut self, motion: Motion) {
         match motion {
             Motion::Find(find, character) => self.last_find = Some((find, character)),
-            Motion::Down | Motion::Up => self.column = Some(self.goal_column()),
+            Motion::Down | Motion::Up => self.goal = Some(self.goal()),
+            Motion::LineEnd => self.goal = Some(Goal::LineEnd),
             _ => {}
         }
     }
 
-    /// The column `j` and `k` go to: the one they keep, or else the cursor's.
-    fn goal_column(&self) -> usize {
-        (self.column).unwrap_or(self.cursor - line_start(&self.text, self.cursor))
+    /// The goal of `j` and `k`: the one the last `j`, `k` or `$` kept, or else the cursor's column.
+    fn goal(&self) -> Goal {
+        (self.goal).unwrap_or(Goal::Column(
+            self.cursor - line_start(&self.text, self.cursor),
+        ))
+    }
+
+    /// Where the cursor stands at `goal` on the line from `start` to `end`. In normal mode it
+    /// stands on the line's last character at most. In insert mode it can stand past the last
+    /// character, to type at the line's end, and in visual mode too, to select the line break.
+    /// Ref: `coladvance2` in vim's src/misc2.c
+    fn advance(&self, start: usize, end: usize, goal: Goal) -> usize {
+        let last = if self.is_inserting() || self.is_visual() {
+            end
+        } else {
+            end.saturating_sub(1).max(start)
+        };
+        match goal {
+            Goal::Column(column) => (start + column).min(last),
+            Goal::LineEnd => last,
+        }
     }
 
     /// Where `motion` takes the cursor through `text`, `count` times, with how an operator takes
@@ -926,10 +955,9 @@ impl Editor {
                 if target == line {
                     return None;
                 }
-                let column = self.goal_column();
                 let (target_start, target_end) = line_bounds(text, target);
-                let last = target_end.saturating_sub(1).max(target_start);
-                return Some(((target_start + column).min(last), Kind::Linewise));
+                let to = self.advance(target_start, target_end, self.goal());
+                return Some((to, Kind::Linewise));
             }
             Motion::WordStart(is_big) => {
                 // `cw` on a word changes to the word's end, as `ce` does, but when the cursor is
@@ -965,8 +993,8 @@ impl Editor {
                 let line = (line_of(text, at) + times - 1).min(line_count(text) - 1);
                 let (line_start, line_end) = line_bounds(text, line);
                 // Never back, from a cursor on the suggestion past the text's last character
-                let last = line_end.saturating_sub(1).max(line_start).max(at);
-                return Some((last, Kind::Inclusive));
+                let to = self.advance(line_start, line_end, Goal::LineEnd).max(at);
+                return Some((to, Kind::Inclusive));
             }
             Motion::FirstLine | Motion::LastLine => {
                 let last = line_count(text) - 1;
@@ -2470,6 +2498,24 @@ mod tests {
         ("one\ntwo\nthree", "VjJ"),
         ("foo bar", "yiwwviwp"),
         ("foo bar baz", "wvawd"),
+        ("abc def\nlonger line here\nx", "v$d"),
+        ("abc def\nlonger line here\nx", "v$y"),
+        ("abc def\nlonger line here\nx", "v$\x1b"),
+        ("abc def\nlonger line here\nx", "v$jd"),
+        ("abc def\nlonger line here\nx", "$j"),
+        ("abc def\nlonger line here\nx", "$jk"),
+        ("abc def\nlonger line here\nx", "wd$j"),
+        ("abc def\nlonger line here\nx", "v$hd"),
+        ("abc def\nlonger line here\nx", "jv$d"),
+        ("abc def\nlonger line here\nx", "2$"),
+        ("abc def\nlonger line here\nx", "v2$d"),
+        ("abc def\nlonger line here\nx", "Gv$d"),
+        ("abcdef\nab\nxyz", "4lvjd"),
+        ("abcdef\nab\nxyz", "4lvj\x1b"),
+        ("abcdef\nab\nxyz", "Gvk$d"),
+        ("abcdef\nab\nabcdefgh", "A↑X\x1b"),
+        ("abcdef\nab\nabcdefgh", "jjA↑↑X\x1b"),
+        ("abcdef\nab\nabcdefgh", "A↓X\x1b"),
         ("abc", "ixy\x08z\x1b"),
         ("abc def", "Ax\x17y\x1b"),
         ("abc def", "Ax\x15y\x1b"),
@@ -2492,6 +2538,8 @@ mod tests {
                 '\x12' => "\\<C-r>".to_string(),
                 '\x17' => "\\<C-w>".to_string(),
                 '\x15' => "\\<C-u>".to_string(),
+                '↑' => "\\<Up>".to_string(),
+                '↓' => "\\<Down>".to_string(),
                 '"' => "\\\"".to_string(),
                 '\\' => "\\\\".to_string(),
                 character => character.to_string(),
@@ -2529,6 +2577,8 @@ mod tests {
                 '\x12' => KeyEvent::new(KeyCode::Char('r'), Modifiers::CONTROL),
                 '\x17' => KeyEvent::new(KeyCode::Char('w'), Modifiers::CONTROL),
                 '\x15' => KeyEvent::new(KeyCode::Char('u'), Modifiers::CONTROL),
+                '↑' => KeyEvent::new(KeyCode::Up, Modifiers::NONE),
+                '↓' => KeyEvent::new(KeyCode::Down, Modifiers::NONE),
                 character => KeyEvent::new(KeyCode::Char(character), Modifiers::NONE),
             };
             editor.press(&event);

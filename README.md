@@ -1,6 +1,6 @@
 # claudio
 
-Claude Code that prints to your normal scrollback. No full-screen TUI. :scroll:
+Claude Code that prints to your normal scrollback. No full-screen TUI.
 
 claudio runs Claude Code and writes the conversation to your terminal as plain output, like any command-line program.
 You type in a small input box at the bottom.

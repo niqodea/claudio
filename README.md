@@ -18,17 +18,13 @@ Go ahead, and add a test for it
 ```
 
 The conversation goes to your terminal's scrollback like any program's output.
-Below it sit a label row, which says what Claude does, and a small input box.
+Below it sit a label row and a small input box.
 
 ## Highlights
 
 - **Plain scrollback**: you scroll, search and copy the conversation with your terminal's own keys, even after you quit.
-- **A searchable full view**: Ctrl+O opens the whole conversation in `less`, subagents' calls included.
-- **Typing while Claude works**: a message you send moves Claude's running tools to the background, and Claude reads it at once.
 - **Built around vi**: vim's keys run the whole interface, like `:` for Claude Code's commands.
-- **No eye candy**: one plain row says what Claude does, and nothing spins or flashes to pull your eyes from what you read.
-- **Questions that wait**: Claude's questions, plans and permission requests wait until you open them, so your typing never answers one.
-- **No costly slips**: a key that would lose something, or a message that would cache the whole conversation again, asks for a second press.
+- **No eye candy**: nothing spins or flashes to pull your eyes from what you read.
 - **Your plan, not API prices**: claudio runs the official Claude Code, which you sign in to yourself, so your Claude subscription pays, where third-party tools need an API key.
 - **Word wrap that survives a resize**: with [a patched tmux](https://github.com/niqodea/tmux/compare/7bc2715e...e0253c9c), Claude's prose wraps at spaces, and each line still copies whole and wraps again when you resize.
 
@@ -45,13 +41,12 @@ claudio claude install
 claudio claude run auth login
 ```
 
-`claudio claude run` runs claudio's own Claude Code with the arguments that follow, so you need no other.
+`claudio claude run` runs claudio's own copy of Claude Code with the arguments that follow.
 
 ## Get started
 
 Run `claudio` in your project, type your message and press Enter.
 The input box starts in insert mode, and Esc takes you to normal mode, as in vi.
-You can type your next message while Claude works.
 Ctrl+C stops Claude's turn.
 
 When Claude asks something, the label row says what it asks, like `asking to run Bash`.

@@ -40,7 +40,7 @@
 //! screen's top, beyond any climb: when a narrower screen takes `a` below 0, and when the screen
 //! is shorter than `h`, which the line Claude still writes can make taller than any screen. The
 //! tests check each rule, and both copies, so a change to claudio or to the terminal that makes a
-//! copy fails them, and so does one that lifts a limit the README describes.
+//! copy fails them, and so does one that lifts a limit, so the tests change when the limit lifts.
 //!
 //! # Races
 //!
@@ -130,7 +130,7 @@ fn a_shrink_while_a_reply_is_on_its_way_loses_nothing_and_leaves_nothing() {
 /// than the screen pushes the line's first rows into the scrollback, where claudio cannot erase
 /// them. The line still prints once, whole, when it ends. The test expects exactly one copy of
 /// the line's start: a change that leaves more copies fails it, and so does a change that leaves
-/// none, since that removes a limit the README describes.
+/// none, so the test changes when the limit lifts.
 #[test]
 fn a_shrink_below_the_unfinished_line_leaves_one_copy_of_its_start() {
     let session = Session::start(62, 34);

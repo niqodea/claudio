@@ -546,14 +546,22 @@ impl Command<'_> {
     }
 }
 
-/// What claudio does with a kind of what Claude Code sends, as the README's "What claudio
-/// relies on" tells. A kind can take one class or another by what it holds.
+/// What claudio does with a kind of what Claude Code sends. A kind can take one class or another
+/// by what it holds, like a hook's response, shown only when the hook failed.
+///
+/// The kinds claudio names come from what sessions sent, not from a list made in advance. A kind
+/// joins them, shown or skipped, once a session sends it and it is flagged.
+///
+/// claudio relies on what it shows, so the Agent SDK's types promise it or a check in
+/// [`crate::contract`] observes it. claudio does not rely on what it skips.
 enum Class {
     /// It matters to the user, who sees these events of it.
     Shown(Vec<Event>),
     /// It tells the user nothing, for this reason.
     Skipped(#[expect(dead_code, reason = "a skip must say why, for the reader")] &'static str),
-    /// claudio knows nothing of it, and this event says so.
+    /// claudio knows nothing of it, and this event says so. Flagging catches the kinds that
+    /// neither the types nor the checks foresaw, since Claude Code sends kinds its types never
+    /// declare, like `session_title_changed`.
     Flagged(Event),
 }
 

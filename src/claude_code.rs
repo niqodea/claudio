@@ -8,7 +8,7 @@
 //!
 //! claudio runs the binary as Anthropic publishes it, checked against its sha256, and leaves
 //! the user's login to Claude Code's own sign-in, since Anthropic allows a subscription's use
-//! on that condition, as the README's Claude Code section tells.
+//! on that condition.
 //! Ref: <https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use>,
 //! on the use of a subscription with Claude Code
 
@@ -73,6 +73,10 @@ pub fn command(program: &Path) -> Command {
     let mut command = Command::new(program);
     command
         .args([
+            // TODO: Pass what turns bare mode off once `--bare` is the default for `--print`,
+            // which Claude Code's docs announce. Bare mode ignores the subscription's login, as
+            // well as CLAUDE.md files, hooks, plugins and auto-memory.
+            // Ref: <https://code.claude.com/docs/en/headless#start-faster-with-bare-mode>
             "--print",
             "--input-format",
             "stream-json",

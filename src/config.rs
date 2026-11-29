@@ -11,6 +11,7 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 #[derive(Deserialize)]
+#[cfg_attr(test, derive(Debug, PartialEq))]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
     /// The rows of the input box.
@@ -27,7 +28,11 @@ pub struct Config {
     pub prose_wrap: ProseWrap,
 }
 
-/// Where the terminal breaks Claude's prose, as the README's Wrapping at spaces tells.
+/// Where the terminal breaks Claude's prose. Asking for spaces is off by default, since no standard
+/// reserves `OSC 2029`, and a terminal may later give it another meaning, so claudio sends it only
+/// when the user turns it on. A sequence few terminals know starts as opt-in, as `ls` prints
+/// hyperlinks only with `--hyperlink`.
+/// Ref: <https://www.gnu.org/software/coreutils/manual/html_node/General-output-formatting.html#index-_002d_002dhyperlink>
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum ProseWrap {
@@ -43,7 +48,7 @@ pub enum ProseWrap {
 pub enum Stream {
     /// Each piece of text as Claude Code sends it: the line Claude still writes shows among the
     /// live rows, below the conversation, until it ends. On a resize, a line taller than the
-    /// screen can leave copies of its start in the scrollback, as the README's Resizing tells.
+    /// screen can leave copies of its start in the scrollback.
     Chunk,
     /// Each line once it ends, so the live rows hold only the label row and the box, which fit
     /// the screen, and no resize leaves a copy of Claude's text. A long paragraph shows only once
@@ -118,5 +123,16 @@ mod tests {
     #[test]
     fn an_unknown_setting_is_refused() {
         assert!(toml::from_str::<Config>("input_row = 5").is_err());
+    }
+
+    #[test]
+    fn the_guide_lists_the_defaults() {
+        let guide = include_str!("../docs/guide.md");
+        let block = (guide.split_once("```toml\n"))
+            .and_then(|(_, rest)| rest.split_once("```"))
+            .expect("the guide has a TOML block")
+            .0;
+        let config: Config = toml::from_str(block).expect("the guide's block reads");
+        assert_eq!(config, Config::default());
     }
 }

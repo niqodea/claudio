@@ -112,7 +112,9 @@ impl Limits {
 pub enum Source {
     /// A reply of Claude's, which carries the share the API counted as it answered.
     Reply { arrived_at: SystemTime },
-    /// Claude Code's copy of its last fetch from the usage endpoint, in its config file.
+    /// Claude Code's copy of its last fetch from the usage endpoint, in its config file. It records
+    /// when it was fetched, so where Claude Code's own `/usage` warns that its numbers are old,
+    /// claudio shows the limit as unknown.
     Copy { fetched_at: SystemTime },
 }
 

@@ -16,7 +16,12 @@ use crate::style::{PLAIN, Style};
 /// without writing spaces into the text.
 const FILL_ROW: &str = "\x1b[K";
 
-/// Marks the cursor's line to wrap at spaces, `OSC 2029`.
+/// Marks the cursor's line to wrap at spaces, `OSC 2029`. It is a mark on each line rather than
+/// a mode, like autowrap's `?7`, since a mode holds for everything written while it is on. claudio
+/// would have to turn a mode off around the live rows, and a claudio that crashed would leave it
+/// on for the shell. A mark holds for its line alone, as the marks of OSC 133 hold for a shell's
+/// prompt, and erasing the line drops it.
+/// Ref: <https://gitlab.freedesktop.org/Per_Bothner/specifications/blob/master/proposals/semantic-prompts.md>
 const WRAP_AT_SPACES: &str = "\x1b]2029\x1b\\";
 
 /// Where the terminal breaks a line too wide for the screen.
@@ -26,6 +31,11 @@ pub enum Wrap {
     #[default]
     Edge,
     /// At the last space before the edge, which only a terminal that said it can is asked for.
+    /// A run of spaces stays as Claude wrote it, as CSS's `pre-wrap` keeps it, since it means
+    /// something in inline code, whose spaces CommonMark keeps. At a break, the run hides as the
+    /// spaces at any line's end do, and a copy keeps it whole.
+    /// Ref: <https://www.w3.org/TR/css-text-3/#valdef-white-space-pre-wrap>
+    /// Ref: <https://spec.commonmark.org/0.31.2/#code-spans>
     Spaces,
 }
 

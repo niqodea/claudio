@@ -7,8 +7,8 @@
 //! fails. The unit tests take what Claude Code writes from a check's
 //! fixture, which the check compares with what Claude Code writes, so they never drift apart.
 //!
-//! The README's "What claudio relies on" tells where the checks fit: what claudio shows is
-//! either promised by the SDK's types or observed by a check.
+//! The checks cover what the Agent SDK's types of the same version, `sdk.d.ts`, do not promise.
+//! Those types are Anthropic's published contract for what Claude Code sends.
 //!
 //! A check is hermetic, live or live and paid, as [`Setup`] tells, by what it runs Claude Code
 //! with.
@@ -49,7 +49,9 @@ pub struct Check {
 pub enum Setup {
     /// Claude Code runs against the fake of `fake_api`, with a config directory of its own: the
     /// check is free, works offline and gives the same result on every run, while Claude Code
-    /// cannot fetch its flags with the user's login, so each keeps its default.
+    /// cannot fetch its flags with the user's login, so each keeps its default. Anthropic can
+    /// change a flag with no new version of Claude Code, so a user's session can change while
+    /// every hermetic check still passes.
     Hermetic(fn(&Hermetic) -> Result<(), String>),
     /// Claude Code runs with the user's login, so it sees the flags a session gets, and the
     /// check sends only what Claude Code answers itself, like `/clear`, so it is free.

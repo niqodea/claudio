@@ -1,6 +1,7 @@
 //! Cutting what does not fit, across a row and down the rows, in one place, so every cut
 //! follows the same rules, which the items below give with their sources. In the
-//! conversation, only a noisy line is cut, as the README's Design section tells:
+//! conversation, only a noisy line is cut, since Ctrl+O shows it whole, and every other line is
+//! there to be read in full:
 //! - a cut leaves a sign where it cuts: `…` at the end of a line, or a row that counts what it
 //!   hides. Only empty rows go without one, since they hide nothing, and a half-typed vi
 //!   command, as `label::newest` tells;

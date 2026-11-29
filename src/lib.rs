@@ -467,12 +467,21 @@ fn run_subcommand(args: &mut Peekable<impl Iterator<Item = String>>) -> Result<O
 struct Start {
     /// The options claudio passes on to Claude Code, each followed by its value.
     options: Vec<String>,
-    /// The command the session starts with, written without its `/`.
+    /// The command the session starts with, written without its `/`, from `--command`, as vim's
+    /// `-c` runs a command as vim starts. It has no short form, since `claude -c` continues the
+    /// last session.
     command: Option<String>,
 }
 
 /// The options of `claude`'s that claudio takes, under the same names, and passes on, each with
-/// its value.
+/// its value. An option keeps `claude`'s name so that it means what it means in `claude`, and
+/// claudio takes only a subset: it adds an option when someone needs it, once checked with the
+/// Claude Code it runs, since an option passed on unread could change the format Claude Code
+/// answers in, like `--output-format`.
+/// Ref: <https://clig.dev/#arguments-and-flags>, which asks to "follow that existing pattern"
+/// when another command uses a flag name
+/// Ref: <https://docs.astral.sh/uv/pip/compatibility/>, where `uv pip` takes a subset of `pip`'s
+/// options and adds the missing ones "based on user demand"
 const CLAUDE_OPTIONS: [&str; 3] = ["--resume", "--settings", "--plugin-dir"];
 
 const USAGE: &str = "\
@@ -656,6 +665,11 @@ fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_guide_shows_the_usage() {
+        assert!(include_str!("../docs/guide.md").contains(USAGE));
+    }
 
     fn parse_args(args: &[&str]) -> Result<Option<Start>, String> {
         parse(args.iter().map(ToString::to_string))

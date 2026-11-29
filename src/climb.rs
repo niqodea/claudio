@@ -32,7 +32,29 @@
 //! ([reverse-wraparound], mode 45) may also backspace across a line break.
 //!
 //! Either way, live rows taller than the screen push the screen's top into the scrollback,
-//! beyond any climb: the README's Resizing tells when that happens, and why no redraw avoids it.
+//! beyond any climb, since a program can clear the scrollback only whole. The line Claude is
+//! still writing can grow that tall. No redraw avoids it while claudio keeps two things:
+//!
+//! - The terminal wraps Claude's lines, so they wrap again on a resize and copy whole.
+//! - The real cursor stays in the input box.
+//!
+//! To go on writing a line, claudio must get back to its end. Once the terminal wraps the line
+//! again, only a cursor resting there finds it, since no sequence moves to a wrapped line's end.
+//! So with the cursor in the box, the line Claude is still writing stays among the live rows.
+//! Printing each row of Claude's reply as it fills keeps the live rows short, as Codex does, but
+//! then claudio breaks Claude's lines itself. Resting the real cursor at the line's end would need
+//! a cursor drawn in the box instead. Claude Code draws its live rows at the bottom of the
+//! terminal too, and its users report the same copies on a resize.
+//! Ref: <https://github.com/openai/codex/blob/rust-v0.169.0/codex-rs/tui/src/insert_history.rs>
+//! Ref: <https://github.com/anthropics/claude-code/issues/52660>
+//!
+//! A terminal could lift the limit, since it applies the resize and knows where every row went.
+//! kitty erases a shell's prompt itself on a resize, from the marks of OSC 133, so the shell draws
+//! it again with no race. Resizes reported in band, mode 2048, would not lift it: they reach the
+//! program in order with the keys, but the program's output may not have reached the terminal
+//! yet.
+//! Ref: <https://sw.kovidgoyal.net/kitty/shell-integration/>
+//! Ref: <https://gist.github.com/rockorager/e695fb2924d36b2bcf1fff4a3704bd83>
 //!
 //! [`screen_reflow`]: https://github.com/tmux/tmux/blob/3.5a/screen.c#L586
 //! [`screen_write_backspace`]: https://github.com/tmux/tmux/blob/3.5a/screen-write.c#L983

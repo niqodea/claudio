@@ -19,7 +19,9 @@ use crate::text::Wrap;
 /// Asks whether the terminal wraps a line at spaces, `OSC 2029 ; ?`, which a terminal that can
 /// answers with `OSC 2029 ; 1`, then for its primary device attributes, `ESC [ c`, which every
 /// terminal answers ([xterm]). So a terminal that does not know the question answers only those,
-/// and claudio waits for no timeout, as the [kitty keyboard protocol] detects itself.
+/// and claudio waits for no timeout, as the [kitty keyboard protocol] detects itself. The
+/// question is `OSC 2029`'s own, as OSC 10 and 11 answer `?` with the current color, since DECRQM
+/// asks only about a mode, and no general question exists for an OSC.
 ///
 /// [xterm]: https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h3-Functions-using-CSI-_-ordered-by-the-final-character_s_
 /// [kitty keyboard protocol]: https://sw.kovidgoyal.net/kitty/keyboard-protocol/#detection-of-support-for-this-protocol

@@ -38,7 +38,13 @@ pub struct Highlighter {
     max_table_columns: usize,
     /// Where the terminal breaks prose: headings, paragraphs, list items and quotes. Every other
     /// line, a code block's or a table's, breaks at the edge, since its line breaks mean something
-    /// and a row wrapped at a space would look like one.
+    /// and a row wrapped at a space would look like one. GitHub keeps a code block's line on one
+    /// row and scrolls the block sideways, but a terminal's scrollback cannot scroll sideways. A
+    /// row wrapped at the edge fills the screen's width, which shows that its line goes on, as
+    /// vim wraps by default. Inline code wraps at its spaces like the prose around it, as GitHub's
+    /// style wraps it with `white-space: break-spaces`.
+    /// Ref: <https://vimhelp.org/options.txt.html#%27wrap%27>
+    /// Ref: <https://github.com/sindresorhus/github-markdown-css/blob/main/github-markdown.css>
     prose_wrap: Wrap,
     line: Open,
 }

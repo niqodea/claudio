@@ -192,7 +192,10 @@ pub struct View {
 /// What a session key does. Only `Edit` changes the text, through the user's editor.
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum SessionKey {
-    /// Ctrl+C: stops Claude's turn, refusing what Claude asks.
+    /// Ctrl+C: stops Claude's turn, refusing what Claude asks. While a clear or the end waits, it
+    /// stops everything the wait is for, at its first press, since a program that waits for its
+    /// clean-up should let the user skip it.
+    /// Ref: <https://clig.dev/#signals-and-control-characters>
     Stop,
     /// Ctrl+K: stops everything that runs: Claude's turn, as `Stop` does, and every task in the
     /// background, as `k` kills a process in htop and Ctrl+K a pod in k9s.
@@ -202,6 +205,8 @@ pub enum SessionKey {
     /// Ctrl+L: clears the context, refusing what Claude asks and stopping Claude's turn, and
     /// keeps the text, which can be the new context's first message. Ctrl+L clears the screen
     /// in a shell, and starts a new session here, whose start a line marks in the conversation.
+    /// It clears rather than leaving it to a restart, since one often decides on a fresh context
+    /// with the message already written, which then goes there without retyping it.
     Clear,
     /// Ctrl+E: opens the text in the user's editor, as readline's Ctrl+X Ctrl+E does, and takes
     /// back what it saved.

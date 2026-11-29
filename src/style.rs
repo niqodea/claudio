@@ -1,9 +1,9 @@
-//! claudio's color scheme: the styles text takes, each named by what it means, as the README's
-//! Colors table lists them. Code outside this module styles text by these meanings alone, since
-//! the raw codes are private to it, so a style keeps its one meaning however the code grows, and
-//! a new meaning starts as a row of the table and a name here. Color never carries meaning
-//! alone: whatever a color says, a character on the same line says too, so the scrollback reads
-//! the same without color, as once copied.
+//! claudio's color scheme: the styles text takes, each named by what it means, as the Colors
+//! table of `docs/guide.md` lists them. Code outside this module styles text by these meanings
+//! alone, since the raw codes are private to it, so a style keeps its one meaning however the
+//! code grows, and a new meaning starts as a row of the table and a name here. Color never
+//! carries meaning alone: whatever a color says, a character on the same line says too, so the
+//! scrollback reads the same without color, as once copied.
 //!
 //! What stays in the background takes one style wherever it shows, and a mark, like a field's
 //! sign, takes its style from what it marks, never from the value after it. Text keeps a

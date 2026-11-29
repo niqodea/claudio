@@ -1,8 +1,51 @@
 //! The grammar of the conversation as claudio writes it: the marks that set apart what the user
 //! and Claude write, which shows as written, and the lines claudio writes itself. This is the
 //! one place the grammar is written out, and each item here gives the reason for its part, so
-//! a change to the grammar changes its reason with it. The README's Wording section gives the
-//! rules that the words of every line follow.
+//! a change to the grammar changes its reason with it.
+//!
+//! The words of every line claudio writes in its own words, in the conversation, on the label
+//! row and in its errors, follow these rules:
+//!
+//! - Say what happened, in the user's terms, and what they can do about it, when they can do
+//!   something: `Ctrl+O shows it whole`, not only that a line was cut.
+//!   Ref: <https://www.nngroup.com/articles/error-message-guidelines/>
+//!   Ref: <https://clig.dev/#errors>
+//! - Put first what the user scans for: the subject of the line, then what it did, like
+//!   `Claude Code 1.2.4 runs, but 1.2.3 is the one checked to work`.
+//!   Ref: <https://chromium.googlesource.com/devtools/devtools-frontend/+/main/docs/styleguide/ux/writing.md>
+//! - Name only what the user knows: Claude, Claude Code, the session, the context, a call, a key,
+//!   and none of claudio's workings, like a kind of message, unless the user can act on it.
+//!   claudio never names itself in a session, since the user talks to Claude, not to claudio, but
+//!   does in a command the user can run, like `claudio --resume <id>`, where its name is part of
+//!   the command.
+//!   Ref: <https://clig.dev/#output>
+//! - Use one word for one thing, everywhere, the word the guide uses: Claude's questions are
+//!   refused, never denied.
+//!   Ref: <https://www.nngroup.com/articles/consistency-and-standards/>
+//! - Show what a key does where the user looks, while the key matters, so they recognize it
+//!   rather than recall it, and leave it out otherwise: `Ctrl+C stops` while a clear waits.
+//!   Ref: <https://www.nngroup.com/articles/recognition-and-recall/>
+//!   Ref: <https://www.nngroup.com/articles/ui-accelerators/>, for shortcuts "readily available,
+//!   yet easy to ignore"
+//! - Name a key with a capital, and a shortcut with + and no spaces, like Enter, Esc, Space and
+//!   Ctrl+O, then say what it does from a verb, in 2 to 4 words, like `Enter again sends`.
+//!   Ref: <https://learn.microsoft.com/style-guide/a-z-word-list-term-collections/term-collections/keys-keyboard-shortcuts>
+//!   Ref: <https://www.nngroup.com/articles/ui-copy/>, on a command's label
+//! - Give a command to run after its verb, like `resume with claudio --resume <id>`, so it ends
+//!   the line, where it is copied whole. clig.dev asks to suggest the commands to run next, and
+//!   the order is claudio's own.
+//!   Ref: <https://clig.dev/#output>
+//! - Keep a line to one idea, in the active voice, with plain words and no filler, like please
+//!   or sorry.
+//!   Ref: <https://chromium.googlesource.com/devtools/devtools-frontend/+/main/docs/styleguide/ux/writing.md>
+//! - Start with a small letter unless a name starts the line, end with no period, and write
+//!   numbers as digits.
+//!   Ref: <https://rust-lang.github.io/api-guidelines/interoperability.html#c-good-err>
+//! - Never let a color alone tell two things apart: say it in words or with a mark too, as
+//!   `style.rs` tells.
+//!   Ref: <https://github.com/primer/design/blob/main/content/native/cli/foundations.mdx#color>,
+//!   "color to enhance meaning, not to communicate meaning"
+//!   Ref: <https://www.w3.org/WAI/WCAG22/Understanding/use-of-color>
 //!
 //! ```text
 //! conversation = (message │ user line │ answer │ decision │ reply │ detail line │ boundary)*
@@ -33,8 +76,8 @@
 //!   a mark gives.
 //! - `Notice` takes its header from claudio and anything else as quoted text.
 //! - `part`, `parts`, `Hint`, `command_hint` and `GROUP` join the pieces of a line.
-//! - Every line here is as wide as its text, whatever the terminal's width, as the README's
-//!   Design section asks.
+//! - Every line here is as wide as its text, whatever the terminal's width, so it reads the same
+//!   in the scrollback at any width.
 
 use crate::style::{
     ATTENTION, CODE, FAILED_OR_REMOVED, MARK, PLAIN, STRONG, SUBDUED, SUBDUED_ON_BAR, Style, YOURS,

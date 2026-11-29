@@ -2,23 +2,9 @@
 
 Claude Code with plain terminal I/O, the Unix way.
 
-```
-››
-Why can't users sign up with a plus in their email?
-‹‹
-○ #00 Read: `app/signup.py`
-✓ #00 Read: import re (+40 lines)
+![A claudio session, run from the shell: you ask why users can't sign up with a plus in their email, Claude reads app/signup.py and answers, and your next message waits in the input box](docs/example.svg)
 
-‹‹
-The email check rejects a + before the @, so I'd allow it.
-›› T1 S0 W1 │ Y0 B0 A0 │ idle                                 I
-Go ahead, and add a test for it
-~
-~
-```
-
-The conversation goes to your terminal's scrollback like any program's output.
-Below it sit a label row and a small input box.
+Below the conversation sit a label row and a small input box.
 
 ## Highlights
 

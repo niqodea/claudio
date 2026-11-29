@@ -2560,7 +2560,7 @@ mod tests {
         assert_eq!(
             has_patch.trim(),
             "1",
-            "the comparison needs Vim {patch} or later, whose word classes claudio ports"
+            "the comparison needs Vim {patch} or later, whose word classes claudio ports: ./install-test-deps installs it"
         );
         let mismatches: Vec<String> = VIM_CASES
             .iter()

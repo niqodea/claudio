@@ -110,6 +110,17 @@ The tests come in kinds by what they need to run, as [Software Engineering at Go
 The unit and integration tests are Rust's own two kinds, [test organization](https://doc.rust-lang.org/book/ch11-03-test-organization.html) in its book.
 A test that runs a program from outside the repository requires a Cargo feature named after the program, a test file through its [`required-features`](https://doc.rust-lang.org/cargo/reference/cargo-targets.html#the-required-features-field) and a single test by being ignored without it, so `cargo test` needs nothing installed, and `cargo test --all-features` runs all but the contract checks, which [What claudio relies on](#what-claudio-relies-on) tells.
 
+`./install-test-deps` installs those programs in `test-deps`, which git ignores, so the tests need nothing from the system, as Rust's own build downloads the tools it pins in [`src/stage0`](https://github.com/rust-lang/rust/blob/master/src/stage0) into its ignored `build` folder.
+It installs each at the oldest version the tests accept, so a passing run proves that version is enough, as [Cargo](https://doc.rust-lang.org/cargo/reference/rust-version.html) asks a package to be tested on the oldest Rust it claims.
+It downloads tmux from [its builds](https://github.com/tmux/tmux-builds) and checks their sha256.
+It builds Vim from its tag, which needs a C compiler and ncurses, since Vim publishes binaries only for Linux on x86_64, as Rust's own build downloads LLVM where its CI built it and otherwise builds it, with [`download-ci-llvm`](https://github.com/rust-lang/rust/blob/master/bootstrap.example.toml).
+It runs on the platforms claudio runs on, Linux and macOS on x86_64 and arm64, and stops with an error on any other, as [Kubernetes](https://github.com/kubernetes/kubernetes/blob/master/hack/lib/etcd.sh) installs etcd.
+Then run the tests with those programs first on `PATH`:
+
+```sh
+PATH="$PWD/test-deps/bin:$PATH" cargo test --all-features
+```
+
 ## Config
 
 claudio reads `claudio/config.toml` in `$XDG_CONFIG_HOME`, or in `~/.config` when that is unset, once as it starts.

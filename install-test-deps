@@ -1,0 +1,132 @@
+#!/bin/sh
+
+# Installs the programs from outside the repository that the tests run, at pinned versions, in
+# test-deps, so the tests depend on nothing installed on the system
+# Rust's own build does the same: it downloads the tools pinned in src/stage0 into its ignored
+# build folder, and checks each against its sha256
+# Ref: https://github.com/rust-lang/rust/blob/master/src/stage0
+# Ref: https://github.com/rust-lang/rust/blob/master/src/bootstrap/src/core/download.rs
+
+set -eu
+
+root="$(dirname "$(realpath "$0")")"
+deps_path="$root/test-deps"
+
+# Each program at the oldest version the tests accept, read from the tests, so a passing run
+# proves that version is enough, as Cargo asks a package to be tested on the oldest Rust its
+# rust-version names, and as Kubernetes installs the same ETCD_VERSION its tests require
+# Ref: https://doc.rust-lang.org/cargo/reference/rust-version.html, "Verified"
+# Ref: https://github.com/kubernetes/kubernetes/blob/master/hack/lib/etcd.sh
+read_version() {
+    version="$(sed -n "s/^.*const $1: &str = \"\(.*\)\";$/\1/p" "$root/$2")"
+    if [ -z "$version" ]; then
+        >&2 echo "Error: install-test-deps cannot read $1 in $2"
+        exit 1
+    fi
+    echo "$version"
+}
+tmux_version="$(read_version TMUX_VERSION tests/common/mod.rs)"
+# Vim publishes binaries only for Linux on x86_64, so it is built from its tag, as Rust's own
+# build downloads LLVM where Rust's CI built it, and otherwise builds it from source
+# Ref: https://github.com/rust-lang/rust/blob/master/bootstrap.example.toml, llvm.download-ci-llvm
+vim_version="$(read_version VIM_PATCH src/word_class.rs)"
+# The commit of the tag, since a tag can be moved to another commit
+vim_commit='9fa8a114b250cc0eeab2bc93eac66eaa08ae2187'
+
+# The platform's name in tmux's builds, with the sha256 of its archive, from the release, for
+# the platforms claudio runs on, and an error on any other, as Kubernetes installs etcd only on
+# Linux and macOS
+# Ref: https://github.com/tmux/tmux-builds/releases/tag/v3.8
+# Ref: https://github.com/kubernetes/kubernetes/blob/master/hack/lib/etcd.sh, kube::etcd::install
+case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64)
+        platform='linux-x86_64'
+        tmux_sha256='147849ff18b62a8aa3d5d8f75dd07c3f9fdfad529f932236afdec838fc1d15e1'
+        ;;
+    Linux-aarch64)
+        platform='linux-arm64'
+        tmux_sha256='f399311b1159705e69839eaf4f6f68c8b8540dc3a8538b87c30dedb9c3c7fc23'
+        ;;
+    Darwin-x86_64)
+        platform='macos-x86_64'
+        tmux_sha256='e7b92e51d9e9610ce80d1c477da1e6ff6a6398ea6b6b4d4ff7b19cf60f594555'
+        ;;
+    Darwin-arm64)
+        platform='macos-arm64'
+        tmux_sha256='ec926bbf28ddf55d0dc7c9791d43e03e251ddab392d763f7fbb38d4b8408d051'
+        ;;
+    *)
+        >&2 echo "Error: the tests' programs have no install for $(uname -s) on $(uname -m)"
+        exit 1
+        ;;
+esac
+
+# sha256sum comes with GNU coreutils, which macOS does not include, and macOS has shasum
+if command -v sha256sum > /dev/null; then
+    sha256() { sha256sum "$1" | cut -d ' ' -f 1; }
+else
+    sha256() { shasum -a 256 "$1" | cut -d ' ' -f 1; }
+fi
+
+# Each program is downloaded or built in work, then moved into its folder in one step, so the
+# folder exists only once the install is complete
+# work is in test-deps rather than the system's temporary folder, which can be too small for
+# Vim's source, and a run cut short leaves work behind for the next run to remove
+work_path="$deps_path/work"
+rm -rf "$work_path"
+mkdir -p "$work_path" "$deps_path/bin"
+
+tmux_path="$deps_path/tmux-$tmux_version"
+if [ ! -d "$tmux_path" ]; then
+    archive_path="$work_path/tmux.tar.gz"
+    curl --fail --location --progress-bar --output "$archive_path" \
+        "https://github.com/tmux/tmux-builds/releases/download/v$tmux_version/tmux-$tmux_version-$platform.tar.gz"
+    actual="$(sha256 "$archive_path")"
+    if [ "$actual" != "$tmux_sha256" ]; then
+        >&2 echo "Error: the tmux $tmux_version archive has sha256 $actual, not the pinned $tmux_sha256: a new version needs the sha256s of its release"
+        exit 1
+    fi
+    mkdir "$work_path/tmux"
+    tar -xzf "$archive_path" -C "$work_path/tmux"
+    mv "$work_path/tmux" "$tmux_path"
+fi
+ln -sfn "../tmux-$tmux_version/tmux" "$deps_path/bin/tmux"
+
+vim_path="$deps_path/vim-$vim_version"
+if [ ! -d "$vim_path" ]; then
+    source_path="$work_path/vim"
+    git -c advice.detachedHead=false clone --quiet --depth 1 --branch "v$vim_version" \
+        https://github.com/vim/vim "$source_path"
+    actual="$(git -C "$source_path" rev-parse HEAD)"
+    if [ "$actual" != "$vim_commit" ]; then
+        >&2 echo "Error: Vim's tag v$vim_version is at commit $actual, not the pinned $vim_commit: a new version needs the commit of its tag"
+        exit 1
+    fi
+    # configure and make work in the folder they run in
+    (
+        cd "$source_path/src"
+        # A terminal Vim only, which needs a C compiler and ncurses: configure names what is
+        # missing
+        ./configure --quiet --prefix="$vim_path" --with-features=normal --disable-gui --without-x \
+            --disable-nls
+        make --silent -j "$(getconf _NPROCESSORS_ONLN)"
+        # Built for vim_path, since Vim looks for its runtime files in the path it was built
+        # for, and installed in work first, since DESTDIR puts a prefix before every path that
+        # make install writes
+        # Ref: https://www.gnu.org/prep/standards/html_node/DESTDIR.html
+        # make install writes a line for each file to stdout, and its errors still show on stderr
+        make --silent install DESTDIR="$work_path/stage" > /dev/null
+    )
+    mv "$work_path/stage$vim_path" "$vim_path"
+fi
+ln -sfn "../vim-$vim_version/bin/vim" "$deps_path/bin/vim"
+
+rm -rf "$work_path"
+
+# The versions installed before, which no link reaches anymore
+find "$deps_path" -mindepth 1 -maxdepth 1 \
+    \( -name 'tmux-*' ! -name "tmux-$tmux_version" \) -o \( -name 'vim-*' ! -name "vim-$vim_version" \) \
+    -exec rm -rf {} +
+
+echo "Installed tmux $tmux_version and Vim $vim_version in $deps_path/bin. Run the tests with:"
+echo "PATH=\"$deps_path/bin:\$PATH\" cargo test --all-features"

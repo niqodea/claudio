@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="561" height="266" viewBox="0 0 561.2 266" role="img" aria-label="A claudio session in a terminal">
+<title>claudio, run from the shell: you ask why sign-up rejects a plus in an email, Claude reads app/signup.py and answers, and your next message waits in the input box</title>
+<rect width="100%" height="100%" rx="6" fill="#1c1c1c"/>
+<g font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="14" fill="#d0d0d0" xml:space="preserve">
+<text x="16.0" y="29.0" textLength="75.6" lengthAdjust="spacingAndGlyphs" >$ claudio</text>
+<rect x="16" y="34" width="529.2" height="18" fill="#303030"/>
+<text x="16.0" y="47.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#56b6c2">›</text>
+<text x="24.4" y="47.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#56b6c2">›</text>
+<rect x="16" y="52" width="529.2" height="18" fill="#303030"/>
+<text x="16.0" y="65.0" textLength="428.4" lengthAdjust="spacingAndGlyphs" >Why can&#x27;t users sign up with a plus in their email?</text>
+<text x="16.0" y="83.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#56b6c2">‹</text>
+<text x="24.4" y="83.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#56b6c2">‹</text>
+<text x="16.0" y="101.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" font-weight="bold">○</text>
+<text x="32.8" y="101.0" textLength="25.2" lengthAdjust="spacingAndGlyphs" fill-opacity="0.5">#00</text>
+<text x="66.4" y="101.0" textLength="42.0" lengthAdjust="spacingAndGlyphs" font-weight="bold">Read:</text>
+<text x="116.8" y="101.0" textLength="126.0" lengthAdjust="spacingAndGlyphs" font-weight="bold">`app/signup.py`</text>
+<text x="16.0" y="119.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" >✓</text>
+<text x="32.8" y="119.0" textLength="260.4" lengthAdjust="spacingAndGlyphs" fill-opacity="0.5">#00 Read: import re (+40 lines)</text>
+<text x="16.0" y="155.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#56b6c2">‹</text>
+<text x="24.4" y="155.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#56b6c2">‹</text>
+<text x="16.0" y="173.0" textLength="487.2" lengthAdjust="spacingAndGlyphs" >The email check rejects a + before the @, so I&#x27;d allow it.</text>
+<rect x="16" y="178" width="529.2" height="18" fill="#303030"/>
+<text x="16.0" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#56b6c2">›</text>
+<text x="24.4" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#56b6c2">›</text>
+<text x="41.2" y="191.0" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">T1 S0 W1</text>
+<text x="116.8" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">│</text>
+<text x="133.6" y="191.0" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">Y0 B0 A0</text>
+<text x="209.2" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">│</text>
+<text x="226.0" y="191.0" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">idle</text>
+<text x="536.8" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">I</text>
+<rect x="16" y="196" width="529.2" height="18" fill="#303030"/>
+<text x="16.0" y="209.0" textLength="260.4" lengthAdjust="spacingAndGlyphs" >Go ahead, and add a test for it</text>
+<rect x="16" y="214" width="529.2" height="18" fill="#303030"/>
+<text x="16.0" y="227.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">~</text>
+<rect x="16" y="232" width="529.2" height="18" fill="#303030"/>
+<text x="16.0" y="245.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">~</text>
+<rect x="276.4" y="198" width="1.5" height="14" fill="#d0d0d0"/>
+</g></svg>

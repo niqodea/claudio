@@ -26,12 +26,13 @@ claudio needs [Rust](https://rustup.rs). Build it, then download the Claude Code
 ```sh
 git clone https://github.com/niqodea/claudio
 cargo install --path claudio --bin claudio
-claudio install-claude-code
+claudio claude install
+claudio claude run auth login
 ```
 
 ## Get started
 
-claudio uses Claude Code's login, so if you never signed in to Claude Code, run `claude` once first.
+`claudio claude run` runs claudio's own Claude Code with the arguments that follow, so you need no other.
 
 Run `claudio` in your project, like you would run `claude`.
 Type your message and press Enter.
@@ -49,7 +50,7 @@ These keys cover most of a session:
 | Esc `:` | runs a Claude Code command, like `compact`  |
 
 To pick up a session later, run the command claudio prints when it ends, like `claudio --resume <id>`.
-For anything claudio lacks, `claude --resume <id>` opens the same session in Claude Code.
+For anything claudio lacks, `claudio claude run --resume <id>` opens the same session in Claude Code.
 
 ## Learn more
 

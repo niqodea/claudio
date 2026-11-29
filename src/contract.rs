@@ -1,5 +1,5 @@
 //! The checks of what claudio assumes of Claude Code beyond the SDK's types, one for each
-//! assumption, which `claudio check-claude-code` runs against the Claude Code that claudio runs.
+//! assumption, which `claudio claude check` runs against the Claude Code that claudio runs.
 //! A check's doc says what it assumes and how it was learned. The code that relies on it is the
 //! smallest item that does, a function, type or field of its own, so a link to the check stays
 //! true for as long as the item lives. Its doc links to the check with "Undocumented:", the only
@@ -62,7 +62,7 @@ pub enum Setup {
 }
 
 impl Setup {
-    /// The setup's name, as `check-claude-code` shows it.
+    /// The setup's name, as `claudio claude check` shows it.
     #[must_use]
     pub fn name(self) -> &'static str {
         match self {

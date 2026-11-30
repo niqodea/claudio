@@ -28,36 +28,37 @@ usage: claudio [--resume <id>] [--settings <file>] [--plugin-dir <dir>] [--comma
 ```
 
 claudio runs Claude Code in its non-interactive mode, `claude -p`.
-It takes a few of `claude`'s options under the same names and passes them on: `--resume <id>`, `--settings <file>` and `--plugin-dir <dir>`.
-Any other argument fails with the usage line, which `--help` shows.
+claudio takes a few of `claude`'s options under the same names and passes them on to Claude Code: `--resume <id>`, `--settings <file>` and `--plugin-dir <dir>`.
+Any other argument stops claudio with the usage line, which `--help` also prints.
 
 `--command <command>` runs one of Claude Code's commands as the session starts.
 You write the command without its `/`, as on the [command line](#commands), like `claudio --command "loop 30m"`.
 
 ### Its own Claude Code
 
-claudio runs its own copy of Claude Code, of the one version it was checked against.
+claudio runs its own copy of Claude Code, at the one version claudio was checked against.
 `claudio claude install` downloads that copy, checks its sha256, and removes the copies of other versions.
 The copy goes into `claudio/claude-code` in `$XDG_DATA_HOME`, or in `~/.local/share` when that is unset.
 The copy never updates itself.
 A `claude` you run apart from claudio keeps its own version.
 
-`claudio claude run` runs that copy with the arguments that follow, as if you ran `claude` with them.
+`claudio claude run` runs claudio's copy of Claude Code with the arguments that follow, as if you ran `claude` with them.
 You need no other Claude Code.
-You sign in with `claudio claude run auth login`, and `claudio claude run --resume <id>` opens a session in the interactive Claude Code.
+You sign in with `claudio claude run auth login`.
+`claudio claude run --resume <id>` opens a session in the interactive Claude Code.
 
 To try another Claude Code, name it in `CLAUDIO_CLAUDE`, like `CLAUDIO_CLAUDE=claude claudio`.
-When its version is not the one claudio was checked against, claudio warns in orange as it starts.
-When Claude Code refuses claudio's request for the context's usage, or answers it in a shape claudio cannot read, claudio stops as it starts and says why.
+When that Claude Code's version is not the one claudio was checked against, claudio warns in orange as it starts.
+When Claude Code refuses claudio's request for the context's usage, or answers it in a shape claudio cannot read, claudio exits at startup and says why.
 
 `claudio claude check` runs the contract checks, which tell whether a Claude Code still works with claudio.
-It checks the Claude Code that claudio runs, or the one `CLAUDIO_CLAUDE` names.
+`claudio claude check` tests the Claude Code that claudio runs, or the one `CLAUDIO_CLAUDE` names.
 The checks that have Claude answer run only with `--paid`, on the cheapest model, and cost a few cents in all.
 
 ### Permissions and billing
 
 claudio has no key to switch the permission mode.
-Claude Code's settings set it, like auto mode in `~/.claude/settings.json`:
+Claude Code's settings set the permission mode, like auto mode in `~/.claude/settings.json`:
 
 ```json
 { "permissions": { "defaultMode": "auto" } }
@@ -66,8 +67,8 @@ Claude Code's settings set it, like auto mode in `~/.claude/settings.json`:
 The calls Claude Code asks you to allow wait among Claude's [questions](#questions).
 
 When the shell has `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` set, Claude Code pays with them instead of your subscription.
-The interactive Claude Code asks you first, but `claude -p` does not, so claudio warns in orange as it starts.
-To always use the subscription, empty both for every Claude Code session in `~/.claude/settings.json`:
+The interactive Claude Code asks you before it uses a key from the shell, but `claude -p` does not, so claudio warns in orange as it starts.
+To always use the subscription, empty both variables for every Claude Code session in `~/.claude/settings.json`:
 
 ```json
 { "env": { "ANTHROPIC_API_KEY": "", "ANTHROPIC_AUTH_TOKEN": "" } }
@@ -95,17 +96,17 @@ prose_wrap = "edge"
 
 A noisy line wider than its limit loses its end to `…`, and Ctrl+O shows it whole.
 A table wider than its limit shows as a numbered list, with a line for each cell, as psql shows a table too wide for its screen.
-It still copies as Markdown.
+A table shown as a list still copies as Markdown.
 
 With `stream = "line"`, a paragraph shows only once Claude ends it, and the label row says `writing` meanwhile.
-In exchange, no resize leaves a copy of Claude's text in the scrollback.
+With `stream = "line"`, no resize leaves a copy of Claude's text in the scrollback.
 With the default, shrinking the terminal while Claude writes a paragraph taller than the screen leaves a copy of the paragraph's start in the scrollback.
 With either setting, narrowing a tmux pane a column at a time, like dragging its border, can leave copies of the label row in the scrollback.
 
 With `prose_wrap = "ask-spaces"`, claudio asks the terminal as it starts whether it can wrap Claude's prose at spaces.
-If the terminal can, a word never breaks across two rows, and each line still copies as one line.
-No released terminal can yet, and [a patch for tmux](https://github.com/niqodea/tmux/compare/7bc2715e...e0253c9c) adds it.
-If it cannot, claudio says so in orange.
+If the terminal can wrap at spaces, a word never breaks across two rows, and each line still copies as one line.
+Only [a patched tmux](https://github.com/niqodea/tmux/compare/7bc2715e...e0253c9c) wraps at spaces so far.
+If the terminal cannot, claudio says so in orange.
 
 A setting claudio does not know, or a 0, stops claudio with an error that names it.
 
@@ -114,7 +115,7 @@ A setting claudio does not know, or a 0, stops claudio with an error that names 
 Keys come in two kinds.
 
 **Session keys** act on the session.
-They work the same in every vi mode, and only Ctrl+E changes your text, through your editor:
+Session keys work the same in every vi mode, and only Ctrl+E changes your text, through your editor:
 
 | Key    | Action                                                   |
 | ------ | -------------------------------------------------------- |
@@ -130,7 +131,7 @@ They work the same in every vi mode, and only Ctrl+E changes your text, through 
 | Ctrl+P | moves up the options, among the questions                |
 
 **Every other key works on your text.**
-Enter sends it, and the other keys edit it with vi keys.
+Enter sends your text, and the other keys edit your text as vi does.
 The box starts in insert mode.
 To clear the input, use vi, like `S` or `ggdG` in normal mode, and `u` brings it back.
 In insert mode, Ctrl+B and Ctrl+F move left and right, as in readline.
@@ -138,27 +139,27 @@ In insert mode, Ctrl+B and Ctrl+F move left and right, as in readline.
 ### The label row
 
 The row above the input box says what Claude does.
-It starts with whose turn it is: `››` while the next move is yours, like a message, an answer or a second press of a key, and `‹‹` while Claude works.
-These are the marks that start your lines and Claude's in the conversation.
-Its right end shows where your keys go: `N` for normal mode, `I` for insert, `V` for visual and `C` for the command line.
+The label row starts with whose turn it is: `››` while the next move is yours, like a message, an answer or a second press of a key, and `‹‹` while Claude works.
+`››` and `‹‹` also start your lines and Claude's in the conversation.
+The label row's right end shows where your keys go: `N` for normal mode, `I` for insert, `V` for visual and `C` for the command line.
 While a vi command is half typed, its last 3 keys show just left of that letter, like `d2  N`, or `00d N` for `100d`.
 Enter and the session keys cancel a half-typed command and still do their usual job.
 A dim `~` marks each row of the box past your text's end, as vim marks the rows past a buffer's end.
 
 `B` on the label row counts the tasks Claude runs in the background, up to 9 and then `+`.
-`A` after it counts the subagents that run, in the foreground or in the background, the same way.
+`A` after `B` counts the subagents that run, in the foreground or in the background, also up to 9 and then `+`.
 
 ### Suggestions
 
 When Claude Code suggests your next message, the suggestion shows in grey after your text.
 The Right arrow, or Ctrl+F in insert mode, takes the whole suggestion.
 In normal mode, moving the cursor into the suggestion takes the part it moves over: `w` takes a word, and `fx` takes up to and including the next `x`.
-Edits change only your text.
+Edits change only your text, never the suggestion.
 
 ### Keys that take two presses
 
 A key that loses something no key brings back waits for a second press.
-Meanwhile, the label row names the loss in orange, like `Enter again refuses 2 questions and sends on a possibly cold cache`.
+While the key waits, the label row names the loss in orange, like `Enter again refuses 2 questions and sends on a possibly cold cache`.
 These keys take two presses:
 
 - Ctrl+D
@@ -180,36 +181,36 @@ Ctrl+K stops the turn and every task in the background, and the session goes on.
 
 Ctrl+L starts a new session, as Claude Code's `/clear` does, and keeps your text in the box for the new session.
 While tasks run in the background, Ctrl+L waits for them to end before it clears, so their results stay in the session that started them.
-The label row says so in orange, as `clear waits for background tasks · Ctrl+C stops`.
-A line marks the clear, like `─── cleared ─── · resume with claudio --resume <id>`, and its command resumes the old session.
+While Ctrl+L waits, the label row says `clear waits for background tasks · Ctrl+C stops` in orange.
+A line marks the clear, like `─── cleared ─── · resume with claudio --resume <id>`, and the command on that line resumes the old session.
 
 Ctrl+D ends the session once Claude's turn and the background tasks end, and its first press says so.
-Meanwhile, the label row says what the end waits for, like `end waits for Claude's turn · Ctrl+C stops`.
+Until the session ends, the label row says what the end waits for, like `end waits for Claude's turn · Ctrl+C stops`.
 The session closes with `─── ended ───`.
 
 While a clear or the end waits, Ctrl+C and Ctrl+K both stop everything, and Ctrl+C does so on its first press.
 
 Closing the terminal, or `kill`, ends claudio at once, with no closing line.
-It also ends Claude Code, which stops Claude's turn and its background tasks, as closing an interactive Claude Code does.
+Closing the terminal or `kill` also ends Claude Code, which stops Claude's turn and its background tasks, as closing an interactive Claude Code does.
 
 Text you send that starts with `/` reaches Claude as written, so a `/clear` you type is a message like any other.
 
 ## Commands
 
 `:` in normal mode opens the command line on the box's last row, where you write one of Claude Code's commands.
-Your text waits in the rows above it.
+Your text waits in the rows above the command line.
 You write the command without its `/`, like `compact` or `model sonnet`.
 
 Tab completes the command's name with the next of the session's commands that start with what you typed, and Shift+Tab with the one before.
-After the last, Tab brings back what you typed.
-The commands are those Claude Code lists for the session: its own and your skills.
+After the last command, Tab brings back what you typed.
+The commands Tab completes are those Claude Code lists for the session: its own and your skills.
 A plugin's skill starts with its plugin's name, like `anthropic-skills:pdf`.
 The command line edits as the box does in insert mode, Esc closes it, and Enter runs it.
 
 The conversation shows the command as yours, like `›› /model sonnet`, and Claude Code's answer as its reply, like `Set model to Sonnet 5.5 for this session only`.
 `/compact` has no answer, so the compaction shows instead, like `compacted from 19,812 to 6,578 tokens`.
 Claude Code runs a command once Claude's turn ends.
-It hands a command it does not know to Claude, as a message.
+Claude Code hands a command it does not know to Claude, as a message.
 So Enter on a command needs a second press when the cache may be cold, as on a message.
 
 ## Questions
@@ -259,11 +260,11 @@ The cursor starts on the first option.
 
 A number only moves the cursor, so you see your choice before Enter answers it.
 Picking the `>` item takes you into the box, in insert mode.
-There, Enter submits your answer.
+In the box, Enter submits your answer.
 On several choices, Enter instead ticks your answer and takes you back to the list.
 Esc in normal mode also takes you back to the list, and keeps your text without ticking it.
 Space on your ticked answer unticks it, and keeps the text.
-Every question needs an answer: to answer none of several choices, write it.
+Every question needs an answer: to pick none of several choices, say so in your own answer.
 Ctrl+N and Ctrl+P move between the options from anywhere, the box too.
 
 Claude Code takes the answers to a call's questions together.
@@ -280,7 +281,7 @@ Each request keeps where you were and what you picked, so you find it as you lef
 A plan or a call to allow is a request of one question, whose options are `y` and `n`.
 `y` and `n` only move the cursor, and Enter answers.
 `refuse, and stop Claude` refuses the request and stops Claude's turn, as Ctrl+C does.
-Your own answer refuses it too, but Claude reads your words and goes on from them in the same turn.
+Your own answer also refuses the request, but Claude reads your words and goes on from them in the same turn.
 
 A plan shows as written, and the last row says who asked.
 A call shows its input, then two rows about the request:
@@ -297,13 +298,13 @@ The input shows each field after a sign:
 - Another tool's call, like an MCP tool's, shows each field by its name. An MCP tool's call starts with its server, like `mcp_server: claude.ai Google Drive`.
 
 A call that Claude Code deems dangerous opens on `n`, as Claude Code's own prompt does.
-Its option to allow reads `allow (dangerous)`, in orange, and asks for a second Enter.
+On such a call, the option to allow reads `allow (dangerous)`, in orange, and asks for a second Enter.
 The conversation shows each decision with the call's tag, like `allowed #01 Bash: Run the tests`.
 
 ## The conversation
 
 Each tool call's line starts with a tag, like `#0a`, which its result's line repeats.
-The line shows Claude's description of the call, or else the call's input as code.
+A call's line shows Claude's description of the call, or else the call's input as code.
 Ctrl+O shows the whole input.
 
 `‹‹ summarized` starts a narration: a message Claude wrote to you between tool calls.
@@ -323,7 +324,7 @@ Only the subagents that Claude starts show, since Claude Code does not report th
 A message you send while Claude waits for a call moves the call to the background, where it goes on, and Claude reads your message at once.
 
 A task in the background keeps its call's tag to the end.
-Its result says `◌ #00 Bash: running in background`, and a line says how it ended, like `✓ #00 Bash: completed`.
+A background task's result says `◌ #00 Bash: running in background`, and a line says how it ended, like `✓ #00 Bash: completed`.
 Ctrl+O shows what Claude Code told Claude of the task, like the file its output goes to, which `tail -f` follows.
 
 ## Colors
@@ -348,7 +349,7 @@ Code in a language shows in the colors of its grammar, which your terminal's pal
 
 To see where a session went wrong, name a file in `CLAUDIO_LOG`, like `CLAUDIO_LOG=/tmp/claudio.log claudio`.
 claudio adds to the end of the file.
-When it cannot open the file, it stops as it starts.
+If the log file cannot be opened, claudio exits at startup.
 
 The log holds one record for each thing claudio exchanges with Claude Code and the terminal:
 

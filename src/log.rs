@@ -471,12 +471,23 @@ mod tests {
 
     #[test]
     fn a_write_that_fails_stops_the_log_and_tells_it_once() {
-        // Every write to /dev/full fails, as on a full disk
-        let log = log_at(Path::new("/dev/full"));
+        let directory = tempfile::tempdir().unwrap();
+        let pipe = pipe_in(directory.path());
+        let reader = (OpenOptions::new().read(true))
+            .custom_flags(libc::O_NONBLOCK)
+            .open(&pipe)
+            .unwrap();
+        let log = log_at(&pipe);
+        // Every write to a pipe whose last reader closed fails
+        drop(reader);
         assert_eq!(log.take_failure(), None);
         put(&log, &Record::Error("a"));
         let failure = log.take_failure().expect("the failure");
-        assert!(failure.starts_with("the debug log stopped: cannot write to /dev/full: "));
+        let expected = format!(
+            "the debug log stopped: cannot write to {}: ",
+            pipe.display()
+        );
+        assert!(failure.starts_with(&expected));
         put(&log, &Record::Error("b"));
         assert_eq!(log.take_failure(), None);
     }
@@ -484,10 +495,16 @@ mod tests {
     #[test]
     fn a_pipe_that_no_one_reads_fails_to_open_rather_than_waiting() {
         let directory = tempfile::tempdir().unwrap();
-        let pipe = directory.path().join("pipe");
+        let error = Log::open(pipe_in(directory.path()))
+            .err()
+            .expect("an error");
+        assert_eq!(error.raw_os_error(), Some(libc::ENXIO));
+    }
+
+    fn pipe_in(directory: &Path) -> PathBuf {
+        let pipe = directory.join("pipe");
         let made = Command::new("mkfifo").arg(&pipe).status().unwrap();
         assert!(made.success());
-        let error = Log::open(pipe).err().expect("an error");
-        assert_eq!(error.raw_os_error(), Some(libc::ENXIO));
+        pipe
     }
 }

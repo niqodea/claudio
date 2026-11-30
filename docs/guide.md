@@ -129,6 +129,8 @@ In insert mode, Ctrl+B and Ctrl+F move left and right, as in readline.
 ### The label row
 
 The row above the input box says what Claude does.
+It starts with whose turn it is: `››` while the next move is yours, like a message, an answer or a second press of a key, and `‹‹` while Claude works.
+These are the marks that start your lines and Claude's in the conversation.
 Its right end shows where your keys go: `N` for normal mode, `I` for insert, `V` for visual and `C` for the command line.
 While a vi command is half typed, its last 3 keys show just left of that letter, like `d2  N`, or `00d N` for `100d`.
 Enter and the session keys cancel a half-typed command and still do their usual job.
@@ -210,7 +212,7 @@ Claude asks in three kinds of requests:
 - a call to allow, when Claude Code's permission mode and rules leave it to you
 
 Each request waits until you open it, so no key meant for your message answers one.
-The label row says in reverse what the oldest one asks, how many more wait, and the key that opens them, like `asking to run Bash · 2 more · Ctrl+Y opens`.
+The label row says in bold what the oldest one asks, how many more wait, and the key that opens them, like `asking to run Bash · 2 more · Ctrl+Y opens`.
 Enter on a message refuses the requests, so it needs a second press while any waits.
 Ctrl+Y shows the requests one at a time, and Ctrl+Y or Esc goes back to your message.
 Each request goes to Claude Code as soon as you answer it.

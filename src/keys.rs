@@ -1,6 +1,6 @@
 //! What each key does. Keys come in two kinds. The session keys, `SessionKey`, Ctrl with a
 //! letter, act on the session the same in every vi mode, so the key alone decides which one it
-//! is, and each one's key is fixed. Every other key works on the text: Enter sends it, and the
+//! is, and each has one key. Every other key works on the text: Enter sends it, and the
 //! rest edit it with the vi keys of the input box. In the question view, they also move between
 //! the options above the box. What such a key does depends on the mode, the cursor and the form,
 //! so hints name the ones they show by their key, as `TextKey`.

@@ -16,7 +16,9 @@ use std::num::NonZeroUsize;
 
 use unicode_width::UnicodeWidthChar;
 
-use crate::keys::{Field, Mark, Tone};
+use termina::event::KeyEvent;
+
+use crate::keys::{Field, Mark, SessionKey, Tone};
 use crate::style::{SUBDUED, Style};
 use crate::text::{Line, Row, Span};
 use crate::wording::{Hint, with_hint};
@@ -36,9 +38,9 @@ pub enum Whole {
 
 impl Whole {
     /// The key that opens the view, as `keys.rs` binds it.
-    fn key(self) -> &'static str {
+    fn key(self) -> KeyEvent {
         match self {
-            Whole::FullView => "Ctrl+O",
+            Whole::FullView => SessionKey::ShowFullView.key(),
         }
     }
 }

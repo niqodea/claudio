@@ -211,7 +211,7 @@ Claude asks in three kinds of requests:
 
 Each request waits until you open it, so no key meant for your message answers one.
 `Y` on the label row counts the requests, up to 9 and then `+`, in reverse while any waits.
-The label row also says what the oldest one asks, like `asking 2 questions` or `asking to run Bash`.
+The label row also says what the oldest one asks and the key that opens it, like `asking to run Bash · Ctrl+Y opens`.
 Enter on a message refuses the requests, so it needs a second press while any waits.
 Ctrl+Y shows the requests one at a time, and Ctrl+Y or Esc goes back to your message.
 Each request goes to Claude Code as soon as you answer it.

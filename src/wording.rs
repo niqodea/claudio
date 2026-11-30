@@ -79,6 +79,9 @@
 //! - Every line here is as wide as its text, whatever the terminal's width, so it reads the same
 //!   in the scrollback at any width.
 
+use termina::event::KeyEvent;
+
+use crate::keys::name;
 use crate::style::{
     ATTENTION, CODE, FAILED_OR_REMOVED, MARK, PLAIN, STRONG, SUBDUED, SUBDUED_ON_BAR, Style, YOURS,
 };
@@ -283,23 +286,50 @@ pub fn answer_label(question: &str) -> Line {
     ])
 }
 
-/// What a key does, which the user can learn from where they look, like `Ctrl+C stops`.
+/// A press of a key: the first, or the second in a row, which confirms a first that loses
+/// something.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Press {
+    Once(KeyEvent),
+    Again(KeyEvent),
+}
+
+impl std::fmt::Display for Press {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Press::Once(key) => write!(formatter, "{}", name(key)),
+            Press::Again(key) => write!(formatter, "{} again", name(key)),
+        }
+    }
+}
+
+/// What a press does, which the user can learn from where they look, like `Ctrl+C stops`.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Hint<'a> {
-    /// The key's name, with a capital and + between the keys of a shortcut, like `Ctrl+O`.
-    key: &'a str,
-    /// What the key does, from a verb, in as few words as read well.
+    press: Press,
+    /// What the press does, from a verb, in as few words as read well.
     does: &'a str,
 }
 
 impl<'a> Hint<'a> {
-    pub const fn new(key: &'a str, does: &'a str) -> Self {
-        Hint { key, does }
+    pub const fn new(key: KeyEvent, does: &'a str) -> Self {
+        Hint {
+            press: Press::Once(key),
+            does,
+        }
+    }
+
+    pub const fn again(key: KeyEvent, does: &'a str) -> Self {
+        Hint {
+            press: Press::Again(key),
+            does,
+        }
     }
 }
 
 impl std::fmt::Display for Hint<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "{} {}", self.key, self.does)
+        write!(formatter, "{} {}", self.press, self.does)
     }
 }
 
@@ -369,6 +399,8 @@ pub fn session_end(end: SessionEnd, session: Option<&str>) -> Line {
 mod tests {
     use super::*;
 
+    use crate::keys::{SessionKey, TextKey};
+
     #[test]
     fn only_what_needs_the_user_takes_a_color_and_it_says_so_with_its_mark() {
         let colors = [ATTENTION, FAILED_OR_REMOVED];
@@ -395,8 +427,8 @@ mod tests {
 
     #[test]
     fn a_hint_follows_its_text_as_a_part() {
-        let stop = Hint::new("Ctrl+C", "stops");
-        let edit = Hint::new("Enter", "edits");
+        let stop = Hint::new(SessionKey::Stop.key(), "stops");
+        let edit = Hint::new(TextKey::Enter.key(), "edits");
         assert_eq!(
             with_hint("clear waits", &stop),
             "clear waits · Ctrl+C stops"

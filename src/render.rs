@@ -15,6 +15,7 @@ use std::num::NonZeroUsize;
 use serde_json::{Map, Value};
 
 use crate::cut::cut;
+use crate::keys::SessionKey;
 use crate::log::{self, Record};
 use crate::markdown::{Highlighter, code_span};
 use crate::protocol::{
@@ -316,7 +317,7 @@ impl Output {
             return;
         }
         let skipped = format!("Claude Code's {name} {part}s are not shown");
-        let show = Hint::new("Ctrl+O", "shows the first");
+        let show = Hint::new(SessionKey::ShowFullView.key(), "shows the first");
         self.show_notice(Notice::new(NoticeMark::Warning, with_hint(&skipped, &show)));
         self.write_full_view_line(&Line::from(format!("  {line}")));
     }

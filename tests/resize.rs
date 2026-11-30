@@ -68,7 +68,7 @@ use std::time::Duration;
 
 use common::{Tmux, quote};
 
-const LABEL_MARK: &str = "│ Y";
+const LABEL_MARK: &str = "│ B";
 /// The start of the label row once Claude Code told whether the session's cache is warm, before
 /// which a message waits for a second Enter, and the label row shows `*` in front of the T.
 const KNOWN_CACHE: &str = "›› T";

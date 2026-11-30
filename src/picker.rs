@@ -19,7 +19,7 @@ use std::collections::BTreeSet;
 
 use termina::event::{KeyCode, KeyEvent};
 
-use crate::keys::Input;
+use crate::keys::{Input, TextKey};
 use crate::markdown::is_fence;
 use crate::render::markdown_lines;
 use crate::style::{ATTENTION, DONE_OR_ADDED, MARK, PLAIN, STRONG, SUBDUED};
@@ -525,7 +525,7 @@ fn shows_in_preview(line: &str) -> bool {
 }
 
 /// The hint of Esc, which goes back from the user's own answer to the options.
-pub const GO_BACK: Hint = Hint::new("Esc", "goes back");
+pub const GO_BACK: Hint = Hint::new(TextKey::Esc.key(), "goes back");
 
 /// What the label row says the keys do, after the question's header, with `pick` on `choices`
 /// options, where Enter sends the answer at once when `sends_at_once`, and else submits it. On
@@ -534,8 +534,8 @@ pub const GO_BACK: Hint = Hint::new("Esc", "goes back");
 pub fn hint(form: Form, pick: &Pick, choices: usize, sends_at_once: bool) -> String {
     let unticked = choices - pick.ticked.len();
     let edit_unticked = format!("edits {unticked}");
-    let enter = |does| Hint::new("Enter", does);
-    let space = |does| Hint::new("Space", does);
+    let enter = |does| Hint::new(TextKey::Enter.key(), does);
+    let space = |does| Hint::new(TextKey::Space.key(), does);
     let answer = enter(if sends_at_once { "sends" } else { "submits" });
     match (form, pick.cursor == Cursor::Writing) {
         (Form::Review, _) if unticked == 0 => hints(&[space("unticks"), enter("sends")]),

@@ -1,12 +1,15 @@
-//! What each key does. Keys come in two kinds. The session keys, Ctrl with a letter, act on the
-//! session the same in every vi mode, so the key alone decides which one it is. Every other key
-//! works on the text: Enter sends it, and the rest edit it with the vi keys of the input box. In
-//! the question view, they also move between the options above the box.
+//! What each key does. Keys come in two kinds. The session keys, `SessionKey`, Ctrl with a
+//! letter, act on the session the same in every vi mode, so the key alone decides which one it
+//! is, and each one's key is fixed. Every other key works on the text: Enter sends it, and the
+//! rest edit it with the vi keys of the input box. In the question view, they also move between
+//! the options above the box. What such a key does depends on the mode, the cursor and the form,
+//! so hints name the ones they show by their key, as `TextKey`.
 
 use termina::event::{KeyCode, KeyEvent, Modifiers};
 
 use crate::context::Held;
 use crate::picker::{Choice, Form};
+use crate::wording::Hint;
 
 /// What the user does on the input line: one of the readings of keys, each with the effects
 /// its keys can have on the session.
@@ -227,24 +230,64 @@ pub enum SessionKey {
 }
 
 impl SessionKey {
+    /// Every session key. A pressed key is looked up only among these, so pressing the key of a
+    /// variant missing here does nothing.
+    const ALL: [SessionKey; 10] = [
+        SessionKey::Stop,
+        SessionKey::Kill,
+        SessionKey::End,
+        SessionKey::Clear,
+        SessionKey::Edit,
+        SessionKey::ShowFullView,
+        SessionKey::ShowStatus,
+        SessionKey::Questions,
+        SessionKey::Down,
+        SessionKey::Up,
+    ];
+
+    /// Ctrl with a letter. This match is the only place a session key's binding is written.
+    pub const fn key(self) -> KeyEvent {
+        let letter = match self {
+            SessionKey::Stop => 'c',
+            SessionKey::Kill => 'k',
+            SessionKey::End => 'd',
+            SessionKey::Clear => 'l',
+            SessionKey::Edit => 'e',
+            SessionKey::ShowFullView => 'o',
+            SessionKey::ShowStatus => 's',
+            SessionKey::Questions => 'y',
+            SessionKey::Down => 'n',
+            SessionKey::Up => 'p',
+        };
+        KeyEvent::new(KeyCode::Char(letter), Modifiers::CONTROL)
+    }
+
     /// The session key that `key` is, from the key alone.
     fn of(key: &KeyEvent) -> Option<SessionKey> {
         if !key.modifiers.contains(Modifiers::CONTROL) {
             return None;
         }
-        match key.code {
-            KeyCode::Char('c') => Some(SessionKey::Stop),
-            KeyCode::Char('k') => Some(SessionKey::Kill),
-            KeyCode::Char('d') => Some(SessionKey::End),
-            KeyCode::Char('l') => Some(SessionKey::Clear),
-            KeyCode::Char('e') => Some(SessionKey::Edit),
-            KeyCode::Char('o') => Some(SessionKey::ShowFullView),
-            KeyCode::Char('s') => Some(SessionKey::ShowStatus),
-            KeyCode::Char('y') => Some(SessionKey::Questions),
-            KeyCode::Char('n') => Some(SessionKey::Down),
-            KeyCode::Char('p') => Some(SessionKey::Up),
-            _ => None,
-        }
+        (Self::ALL.into_iter()).find(|session| session.key().code == key.code)
+    }
+}
+
+/// A key that works on the text and that a hint names. What it does depends on the mode, the
+/// cursor and the form, so no action has one of these as its key: a hint names one in the
+/// context whose `match` binds it there.
+pub enum TextKey {
+    Enter,
+    Space,
+    Esc,
+}
+
+impl TextKey {
+    pub const fn key(self) -> KeyEvent {
+        let code = match self {
+            TextKey::Enter => KeyCode::Enter,
+            TextKey::Space => KeyCode::Char(' '),
+            TextKey::Esc => KeyCode::Escape,
+        };
+        KeyEvent::new(code, Modifiers::NONE)
     }
 }
 
@@ -732,8 +775,8 @@ impl Gate {
 
     /// The key that waits and what its second press loses, like `Ctrl+L again clears the
     /// context`.
-    pub fn label(&self) -> Option<String> {
-        (self.armed.as_ref()).map(|armed| format!("{} again {}", name(&armed.key), armed.loss))
+    pub fn hint(&self) -> Option<Hint<'_>> {
+        (self.armed.as_ref()).map(|armed| Hint::again(armed.key, &armed.loss))
     }
 }
 
@@ -1260,15 +1303,22 @@ mod tests {
     }
 
     #[test]
+    fn each_session_key_is_the_one_its_key_finds() {
+        for session in SessionKey::ALL {
+            assert_eq!(SessionKey::of(&session.key()), Some(session));
+        }
+    }
+
+    #[test]
     fn a_loss_goes_ahead_on_the_second_press_that_the_label_row_named() {
         let mut gate = Gate::default();
         assert!(!press_clear(&mut gate, WARM));
         assert_eq!(
-            gate.label().as_deref(),
-            Some("Ctrl+L again clears the context")
+            gate.hint(),
+            Some(Hint::again(SessionKey::Clear.key(), "clears the context"))
         );
         assert!(press_clear(&mut gate, WARM));
-        assert_eq!(gate.label(), None);
+        assert_eq!(gate.hint(), None);
     }
 
     #[test]

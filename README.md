@@ -35,10 +35,6 @@ Run `claudio` in your project, type your message and press Enter.
 The input box starts in insert mode, and Esc takes you to normal mode, as in vi.
 Ctrl+C stops Claude's turn.
 
-When Claude asks something, the label row says what it asks, like `asking to run Bash`.
-Ctrl+Y opens the question.
-There, `j` and `k` move between the options, and Enter picks one.
-
 Ctrl+D ends the session.
 The last line prints the command that resumes the session later.
 For anything claudio lacks, `claudio claude run --resume <id>` opens the same session in Claude Code's own interface.

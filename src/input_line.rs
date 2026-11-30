@@ -36,8 +36,8 @@ use crate::context::COLD_COLOR;
 use crate::cut::{self, ScreenRow, Whole, cut, cut_before_hidden, cut_path};
 use crate::keys::{
     self, Action, Answering, BLOCK_ROWS, Confirmed, Effect, Ending, Field, Gate, Mark, OnEnding,
-    OnMessage, OnQuestion, PREVIEWED_QUESTION_ROWS, Phase, Reading, SessionKey, Tone, View, Wait,
-    Writing,
+    OnMessage, OnQuestion, PREVIEWED_QUESTION_ROWS, Phase, Reading, SessionKey, TextKey, Tone,
+    View, Wait, Writing,
 };
 use crate::label::{KeyState, MainLabel, Progress, QuestionLabel};
 use crate::limits::{Level, limit_level};
@@ -53,7 +53,7 @@ use crate::style::{
 use crate::terminal::{Events, QuietTerminal, Settings, run_in_terminal};
 use crate::text::{Line, Span, Text};
 use crate::vi::{Editor, Mode};
-use crate::wording::{GROUP, Hint, PART, marks, with_hint};
+use crate::wording::{GROUP, Hint, PART, marks, parts, with_hint};
 use crate::work::{Kind, Work};
 use crate::wrap;
 use crate::{Shared, lock};
@@ -1313,7 +1313,7 @@ impl InputLine {
     /// What the label row says while a key waits for its second press, in the color of a
     /// warning.
     fn confirmation(&self) -> Option<Span> {
-        self.gate.label().map(|label| Span::new(label, ATTENTION))
+        (self.gate.hint()).map(|hint| Span::new(hint.to_string(), ATTENTION))
     }
 
     /// What the label row says on the question screen, after the request's label: a key that
@@ -1328,7 +1328,7 @@ impl InputLine {
             };
             Line::from(Span::new(text, ATTENTION))
         } else if view.is_submitted {
-            let edit = Hint::new("Enter", "edits");
+            let edit = Hint::new(TextKey::Enter.key(), "edits");
             Line::from([
                 Span::new("submitted", DONE_OR_ADDED),
                 Span::new(format!("{PART}{edit}"), SUBDUED_ON_BAR),
@@ -1424,7 +1424,7 @@ impl InputLine {
             agents_indicator(shared.work.running_subagents(None)),
         ]);
         let waits_on = waits_on(
-            self.gate.label(),
+            self.gate.hint(),
             held,
             self.asking.clone(),
             describe_work(&shared.output, &shared.work),
@@ -1737,7 +1737,8 @@ fn agents_indicator(agents: usize) -> Span {
 
 /// What the session waits on, which the label row's last item names, so its width varies at the
 /// row's end and moves nothing else. Each variant holds the text, a verb first and what varies,
-/// like a tool's name, last. The row ends with one item, the first that holds: the user's own
+/// like a tool's name, last, then the hint of the press that moves it on, which every variant
+/// that waits on the user has. The row ends with one item, the first that holds: the user's own
 /// action, since it is tied to what they just did, then their answer, which Claude waits for,
 /// then Claude. The order between the action and the answer is claudio's own.
 /// Ref: <https://www.nngroup.com/articles/indicators-validations-notifications/>, whose
@@ -1746,27 +1747,43 @@ fn agents_indicator(agents: usize) -> Span {
 /// Ref: <https://code.visualstudio.com/api/ux-guidelines/status-bar>, which asks not to "Add more
 /// than one item (unless necessary)"
 #[derive(Debug, PartialEq)]
-enum WaitsOn {
-    /// The user to finish an action of theirs: a key that waits for its second press, or a
-    /// `Held` action whose wait may never end without the user's key.
-    YourAction(String),
+enum WaitsOn<'a> {
+    /// The user to finish an action of theirs: a key that waits for its second press, whose hint
+    /// is the whole text, or a `Held` action whose wait may never end without the user's key.
+    YourAction {
+        text: Option<String>,
+        hint: Hint<'a>,
+    },
     /// The user to answer the oldest request of Claude's that waits.
-    YourAnswer(String),
+    YourAnswer { text: String, hint: Hint<'a> },
     /// Claude, which works, or waits for the user's next message as `idle`, or a `Held` action
     /// whose wait ends by itself.
-    Claude(String),
+    Claude {
+        text: String,
+        hint: Option<Hint<'a>>,
+    },
 }
 
-impl WaitsOn {
-    /// The text, in the color of a warning for the user's own action, which only the user
-    /// finishes.
+impl WaitsOn<'_> {
+    /// The text, then the hint, in the color of a warning for the user's own action, which only
+    /// the user finishes.
     fn span(self) -> Span {
-        match self {
-            WaitsOn::YourAction(text) => Span::new(text, ATTENTION),
-            WaitsOn::YourAnswer(text) | WaitsOn::Claude(text) => Span::new(text, SUBDUED_ON_BAR),
-        }
+        let (text, hint, style) = match self {
+            WaitsOn::YourAction { text, hint } => (text, Some(hint), ATTENTION),
+            WaitsOn::YourAnswer { text, hint } => (Some(text), Some(hint), SUBDUED_ON_BAR),
+            WaitsOn::Claude { text, hint } => (Some(text), hint, SUBDUED_ON_BAR),
+        };
+        let hint = hint.map(|hint| hint.to_string());
+        Span::new(
+            parts(&text.into_iter().chain(hint).collect::<Vec<_>>()),
+            style,
+        )
     }
 }
+
+const STOPS: Hint = Hint::new(SessionKey::Stop.key(), "stops");
+
+const OPENS: Hint = Hint::new(SessionKey::Questions.key(), "opens");
 
 /// An action of the user's, a clear or the end, that waits for Claude's work, `wait`, before it
 /// goes through.
@@ -1783,19 +1800,15 @@ enum HeldAction {
 }
 
 impl Held {
-    /// What the action waits for and the key that forces it, like `clear waits for background
-    /// tasks · Ctrl+C stops`. B and A count the tasks, so the text holds no count and keeps its
-    /// width.
+    /// What the action waits for, like `clear waits for background tasks`. B and A count the
+    /// tasks, so the text holds no count and keeps its width.
     fn text(self) -> String {
         let action = match self.action {
             HeldAction::Clear => "clear",
             HeldAction::End => "end",
         };
         let work = self.wait.work().unwrap_or("Claude Code");
-        with_hint(
-            &format!("{action} waits for {work}"),
-            &Hint::new("Ctrl+C", "stops"),
-        )
+        format!("{action} waits for {work}")
     }
 }
 
@@ -1804,23 +1817,33 @@ impl Held {
 /// key is the user's latest. `asking` is the oldest request that waits, and `work` what Claude
 /// does, none while it is idle.
 fn waits_on(
-    second_press: Option<String>,
+    second_press: Option<Hint<'_>>,
     held: Option<Held>,
     asking: Option<String>,
     work: Option<String>,
-) -> WaitsOn {
-    if let Some(second_press) = second_press {
-        WaitsOn::YourAction(second_press)
+) -> WaitsOn<'_> {
+    if let Some(hint) = second_press {
+        WaitsOn::YourAction { text: None, hint }
     } else if let Some(held) = held {
+        let text = held.text();
         if held.wait.may_never_end() {
-            WaitsOn::YourAction(held.text())
+            WaitsOn::YourAction {
+                text: Some(text),
+                hint: STOPS,
+            }
         } else {
-            WaitsOn::Claude(held.text())
+            WaitsOn::Claude {
+                text,
+                hint: Some(STOPS),
+            }
         }
-    } else if let Some(asking) = asking {
-        WaitsOn::YourAnswer(asking)
+    } else if let Some(text) = asking {
+        WaitsOn::YourAnswer { text, hint: OPENS }
     } else {
-        WaitsOn::Claude(work.unwrap_or_else(|| "idle".to_string()))
+        WaitsOn::Claude {
+            text: work.unwrap_or_else(|| "idle".to_string()),
+            hint: None,
+        }
     }
 }
 
@@ -2237,30 +2260,36 @@ mod tests {
 
     #[test]
     fn the_session_waits_on_the_users_action_then_their_answer_then_claude() {
-        let press = || Some("Ctrl+L again clears the context".to_string());
+        let press = || Hint::again(SessionKey::Clear.key(), "clears the context");
         let asking = || Some("asking to run Bash".to_string());
         let work = || Some("running Bash #03".to_string());
         let clear = || Some(held(HeldAction::Clear, Wait::BackgroundTasks));
         assert_eq!(
-            waits_on(press(), clear(), asking(), work()),
-            WaitsOn::YourAction("Ctrl+L again clears the context".to_string())
+            waits_on(Some(press()), clear(), asking(), work()),
+            WaitsOn::YourAction {
+                text: None,
+                hint: press()
+            }
         );
         assert_eq!(
             waits_on(None, clear(), asking(), work()),
-            WaitsOn::YourAction("clear waits for background tasks · Ctrl+C stops".to_string())
+            WaitsOn::YourAction {
+                text: Some("clear waits for background tasks".to_string()),
+                hint: STOPS
+            }
         );
         assert_eq!(
             waits_on(None, None, asking(), work()),
-            WaitsOn::YourAnswer("asking to run Bash".to_string())
+            WaitsOn::YourAnswer {
+                text: "asking to run Bash".to_string(),
+                hint: OPENS
+            }
         );
         assert_eq!(
             waits_on(None, None, None, work()),
-            WaitsOn::Claude("running Bash #03".to_string())
+            claude("running Bash #03", None)
         );
-        assert_eq!(
-            waits_on(None, None, None, None),
-            WaitsOn::Claude("idle".to_string())
-        );
+        assert_eq!(waits_on(None, None, None, None), claude("idle", None));
     }
 
     #[test]
@@ -2268,34 +2297,63 @@ mod tests {
         let waits = |action, wait| waits_on(None, Some(held(action, wait)), None, None);
         assert_eq!(
             waits(HeldAction::End, Wait::BackgroundTasks),
-            WaitsOn::YourAction("end waits for background tasks · Ctrl+C stops".to_string())
+            WaitsOn::YourAction {
+                text: Some("end waits for background tasks".to_string()),
+                hint: STOPS
+            }
         );
         assert_eq!(
             waits(HeldAction::End, Wait::Turn),
-            WaitsOn::Claude("end waits for Claude's turn · Ctrl+C stops".to_string())
+            claude("end waits for Claude's turn", Some(STOPS))
         );
         assert_eq!(
             waits(HeldAction::Clear, Wait::Turn),
-            WaitsOn::Claude("clear waits for Claude's turn · Ctrl+C stops".to_string())
+            claude("clear waits for Claude's turn", Some(STOPS))
         );
         assert_eq!(
             waits(HeldAction::End, Wait::Nothing),
-            WaitsOn::Claude("end waits for Claude Code · Ctrl+C stops".to_string())
+            claude("end waits for Claude Code", Some(STOPS))
         );
-        let second_press = Some("Ctrl+K again stops 1 background task".to_string());
+        let second_press = || Hint::again(SessionKey::Kill.key(), "stops 1 background task");
         assert_eq!(
             waits_on(
-                second_press,
+                Some(second_press()),
                 Some(held(HeldAction::End, Wait::BackgroundTasks)),
                 None,
                 None
             ),
-            WaitsOn::YourAction("Ctrl+K again stops 1 background task".to_string())
+            WaitsOn::YourAction {
+                text: None,
+                hint: second_press()
+            }
         );
+    }
+
+    #[test]
+    fn what_the_session_waits_on_shows_its_text_then_its_hint() {
+        let shown = |waits_on: WaitsOn| Line::from(waits_on.span()).text();
+        let answer = WaitsOn::YourAnswer {
+            text: "asking to run Bash".to_string(),
+            hint: OPENS,
+        };
+        assert_eq!(shown(answer), "asking to run Bash · Ctrl+Y opens");
+        let press = WaitsOn::YourAction {
+            text: None,
+            hint: Hint::again(SessionKey::Clear.key(), "clears the context"),
+        };
+        assert_eq!(shown(press), "Ctrl+L again clears the context");
+        assert_eq!(shown(claude("idle", None)), "idle");
     }
 
     fn held(action: HeldAction, wait: Wait) -> Held {
         Held { action, wait }
+    }
+
+    fn claude(text: &str, hint: Option<Hint<'static>>) -> WaitsOn<'static> {
+        WaitsOn::Claude {
+            text: text.to_string(),
+            hint,
+        }
     }
 
     #[test]

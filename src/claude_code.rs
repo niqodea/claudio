@@ -24,27 +24,27 @@ use sha2::{Digest, Sha256};
 
 /// The version claudio runs and was checked against: each check of [`crate::contract`] passes
 /// with it.
-pub const VERSION: &str = "2.1.322";
+pub const VERSION: &str = "2.1.326";
 
 /// The sha256 of the binary of each platform, from the manifest of the release, next to its
 /// binaries.
-/// Ref: <https://downloads.claude.ai/claude-code-releases/2.1.322/manifest.json>
+/// Ref: <https://downloads.claude.ai/claude-code-releases/2.1.326/manifest.json>
 const CHECKSUMS: [(&str, &str); 4] = [
     (
         "darwin-arm64",
-        "a9d237949db816a0b7afd88a9a8e1df36b3a597a30f5a41d1c0539eb180a3450",
+        "e214ad76dcc0e846b03be28ed1c2734aacd4e27acb527cb7f8a9e2bed644e837",
     ),
     (
         "darwin-x64",
-        "b513d15117cbf1bb05095dab41963fd394ff40de1fa99dcc6d7d1033bf292e9b",
+        "bd8e26290f93353590b831600a7ced02d625018fbaa2a82d8817368d3e2d2f82",
     ),
     (
         "linux-arm64",
-        "f220ca50ea4f3222043ff83cc224a1262e0196e9897acc0871efa94235b0c1fd",
+        "98d56f6ffe53469767a74864a38eaf359d62ef557a8de1b1ad524d61a66ec119",
     ),
     (
         "linux-x64",
-        "bfb3703ad5380242328459bc62ada4bde8ae7ba57c6e1eeadb9c00e08874c478",
+        "b6b3647d981130dc44fc670846ae97b6cde531ffb667cf9c4d17cfcafb38cb37",
     ),
 ];
 

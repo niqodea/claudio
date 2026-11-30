@@ -1,0 +1,30 @@
+[workspace]
+members = ["cargo:."]
+
+[dist]
+cargo-dist-version = "0.34.0"
+# GitHub builds each release from its tagged commit, so users can trust that the binaries come
+# from the public source, not from a maintainer's machine
+# Ref: https://slsa.dev/spec/v1.0/levels, Build L2: "Build platform runs on dedicated
+# infrastructure, not an individual's workstation"
+# dist names its workflow release.yml and offers no way to use .yaml
+# Ref: https://github.com/axodotdev/cargo-dist/issues/723
+ci = "github"
+# GitHub signs a record of the commit and workflow that built each file, and users check the
+# record with `gh attestation verify`
+github-attestations = true
+installers = ["shell"]
+targets = ["aarch64-apple-darwin", "aarch64-unknown-linux-gnu", "x86_64-apple-darwin", "x86_64-unknown-linux-gnu"]
+# dist's default, ~/.cargo/bin, is where Rust installs programs, and most users of claudio have
+# no Rust
+# Ref: https://specifications.freedesktop.org/basedir-spec/latest/, "User-specific executable
+# files may be stored in $HOME/.local/bin"
+install-path = "~/.local/bin"
+# dist skips a package with publish = false, and claudio sets publish = false to stay off
+# crates.io for now
+dist = true
+
+# Ship only claudio, not the programs the tests run. "*" means every target
+# Ref: https://github.com/axodotdev/cargo-dist/blob/v0.34.0/cargo-dist/src/tasks.rs#L1404-L1407
+[dist.binaries]
+"*" = ["claudio"]

@@ -94,10 +94,6 @@ const DIM: Style = Style {
     is_dim: true,
     ..PLAIN
 };
-const REVERSED: Style = Style {
-    is_reversed: true,
-    ..PLAIN
-};
 const RED: Style = foreground(Color::Theme(31));
 const GREEN: Style = foreground(Color::Theme(32));
 const MAGENTA: Style = foreground(Color::Theme(35));
@@ -150,13 +146,15 @@ pub const MARK: Style = CYAN;
 pub const ATTENTION: Style = ORANGE;
 /// What waits for the user's answer: the requests Claude makes. Not `ATTENTION`'s orange: a
 /// question is the user's turn, which nothing went wrong to bring, and a warning's color on it
-/// would make every turn read as a problem. Reversed, as tmux marks a window that alerts, so it
-/// stands out by its lightness on any theme, with no hue to learn.
-/// Ref: <https://man7.org/linux/man-pages/man1/tmux.1.html>, whose `window-status-bell-style`
-/// and `window-status-activity-style` are `reverse` by default
+/// would make every turn read as a problem. Bold in the terminal's own color, so it stands out
+/// from the bar's grey by its lightness and weight on any theme, with no hue to learn. Reversed
+/// text would stand out more, but it reads well only for a word or two, and a request's text is
+/// a phrase.
+/// Ref: <https://en.wikipedia.org/wiki/Reversing_type>, on why reversed type is kept to
+/// headings and short fragments
 /// Ref: <https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html>, which counts a
 /// difference in lightness as one apart from hue
-pub const AWAITS_YOU: Style = REVERSED;
+pub const AWAITS_YOU: Style = BOLD;
 /// What failed or was removed: an error, a limit reached, the lines a diff removes. Red reads as
 /// an error, so it says nothing else.
 /// Ref: <https://clig.dev/#output>

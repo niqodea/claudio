@@ -210,8 +210,7 @@ Claude asks in three kinds of requests:
 - a call to allow, when Claude Code's permission mode and rules leave it to you
 
 Each request waits until you open it, so no key meant for your message answers one.
-`Y` on the label row counts the requests, up to 9 and then `+`, in reverse while any waits.
-The label row also says what the oldest one asks and the key that opens it, like `asking to run Bash · Ctrl+Y opens`.
+The label row says in reverse what the oldest one asks, how many more wait, and the key that opens them, like `asking to run Bash · 2 more · Ctrl+Y opens`.
 Enter on a message refuses the requests, so it needs a second press while any waits.
 Ctrl+Y shows the requests one at a time, and Ctrl+Y or Esc goes back to your message.
 Each request goes to Claude Code as soon as you answer it.
@@ -323,11 +322,11 @@ Each color means one thing, and a character on the line says it too:
 | Style | Means |
 | ----- | ----- |
 | The default color | what you and Claude write |
-| Bold | headings, strong text, code, tool names, question names and the option under the cursor |
+| Bold | headings, strong text, code, tool names, question names, the option under the cursor and the request that waits on the label row |
 | Dim, or grey on the bar | what stays in the background, like a call's result and the suggestion of your next message |
 | The bar's background | what is yours: your lines and the input box |
 | Cyan | the conversation's marks: `››`, `‹‹`, the rules of `─── cleared ───`, the cursor `❯` among options and `command:` |
-| Reversed | what's picked out: your selection, the request or question shown, and `Y` while requests wait |
+| Reversed | what's picked out: your selection and the request or question shown |
 | Orange | what needs your attention: a warning after `!`, a key that waits for a second press, a cache that turns cold, a limit near its end |
 | Red | what failed or was removed: an error after `!`, a limit reached, the lines a diff removes |
 | Green | what is done or added: a submitted answer, the lines a diff adds |

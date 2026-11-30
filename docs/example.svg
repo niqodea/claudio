@@ -24,9 +24,9 @@
 <text x="24.4" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#56b6c2">›</text>
 <text x="41.2" y="191.0" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">T1 S0 W1</text>
 <text x="116.8" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">│</text>
-<text x="133.6" y="191.0" textLength="67.2" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">Y0 B0 A0</text>
-<text x="209.2" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">│</text>
-<text x="226.0" y="191.0" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">idle</text>
+<text x="133.6" y="191.0" textLength="42.0" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">B0 A0</text>
+<text x="184.0" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">│</text>
+<text x="200.8" y="191.0" textLength="33.6" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">idle</text>
 <text x="536.8" y="191.0" textLength="8.4" lengthAdjust="spacingAndGlyphs" fill="#a8a8a8">I</text>
 <rect x="16" y="196" width="529.2" height="18" fill="#303030"/>
 <text x="16.0" y="209.0" textLength="260.4" lengthAdjust="spacingAndGlyphs" >Go ahead, and add a test for it</text>

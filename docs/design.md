@@ -1,6 +1,13 @@
 # Design
 
-These are the decisions that shape all of claudio rather than one part of its code.
+<!--
+Written as explanation, one of the four kinds of documentation in Diátaxis
+Ref: https://diataxis.fr/explanation/, "explain why things are so - design decisions, historical reasons, technical constraints"
+-->
+
+This document explains why claudio works as it does, for anyone who wonders why claudio lacks a feature, or who wants to change claudio.
+It holds only the decisions that shape all of claudio.
+A decision about one part of the code is in a comment on that code, and how to use claudio is in [the user guide](guide.md).
 
 ## What claudio takes on
 

@@ -1,5 +1,14 @@
 # User guide
 
+<!--
+Written as reference, one of the four kinds of documentation in Diátaxis
+Ref: https://diataxis.fr/reference/, "Instead, link to how-to guides, explanation and introductory tutorials"
+-->
+
+This guide describes everything you can do with claudio and everything it shows.
+For a first session, start with the [README](../README.md).
+For why claudio works as it does, read [the design document](design.md).
+
 - [Starting claudio](#starting-claudio)
 - [Config](#config)
 - [Keys](#keys)

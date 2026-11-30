@@ -1,7 +1,7 @@
 # Contributing
 
 <!--
-The sections follow what open source guides ask a contributing file to hold: a welcome, how to report a bug and suggest a feature, how to set up and run the tests, and how to send a change, with setup the README already covers linked rather than repeated
+The sections follow what open source guides ask a contributing file to hold
 Ref: https://opensource.guide/starting-a-project/, "Writing your contributing guidelines"
 Ref: https://mozillascience.github.io/working-open-workshop/contributing/
 -->

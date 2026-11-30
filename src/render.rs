@@ -27,8 +27,8 @@ use crate::work::{Call, End, Resulted, Work};
 use crate::style::{DONE_OR_ADDED, FAILED_OR_REMOVED, STRONG, SUBDUED, Style, YOURS};
 use crate::text::{Line, Row, Span, Text, Wrap};
 use crate::wording::{
-    CallMark, Hint, Notice, NoticeMark, SessionEnd, answer_label, marks, part, parts, reply_mark,
-    session_end, summarized_reply_mark, user_line, with_hint,
+    CallMark, Hint, Notice, NoticeMark, SessionEnd, answer_label, part, parts, reply_mark,
+    session_end, summarized_reply_mark, user_line, user_marks, with_hint,
 };
 
 /// The tools whose input carries a `description` of the call in Claude's words, which sums it up
@@ -269,7 +269,7 @@ impl Output {
         self.pending_break = None;
         // Each message starts with marks of its own, as Claude Code keeps each message apart, also
         // those it delivers together in one turn
-        self.emit(Line::from(marks()).on(YOURS));
+        self.emit(Line::from(user_marks()).on(YOURS));
         for line in text.split('\n') {
             self.emit(Line::from(line).on(YOURS));
         }

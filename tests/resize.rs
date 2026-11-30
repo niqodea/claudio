@@ -461,11 +461,15 @@ impl Session {
         self.pane("pane_height") - self.label_row() - 1 - BOX_ROWS
     }
 
-    /// The row of the screen, from 0, that the label row is on, which starts with the same marks
-    /// however narrow the screen, while its end gives way.
+    /// The row of the screen, from 0, that the label row is on, which starts with the marks of
+    /// whose turn it is and the context's level however narrow the screen, while its end gives
+    /// way.
     fn label_row(&self) -> usize {
         (self.tmux.screen().lines())
-            .position(|line| line.starts_with(KNOWN_CACHE) || line.starts_with("››*T"))
+            .position(|line| {
+                let level = line.trim_start_matches(['›', '‹']);
+                line != level && (level.starts_with(" T") || level.starts_with("*T"))
+            })
             .expect("the label row is on screen")
     }
 

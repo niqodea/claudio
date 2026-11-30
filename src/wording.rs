@@ -252,19 +252,26 @@ impl Notice {
 /// A line of what the user did, like a command, on the bar, where the user's lines
 /// are, in the style of the label row's state. Only the user's lines are on the bar.
 pub fn user_line(what: &str) -> Row {
-    Line::from([marks(), Span::new(format!(" {what}"), SUBDUED_ON_BAR)]).on(YOURS)
+    Line::from([user_marks(), Span::new(format!(" {what}"), SUBDUED_ON_BAR)]).on(YOURS)
 }
 
-/// The marks in front of a message, on a row of their own. `reply_mark`'s `‹‹` starts what
+/// The marks in front of a message, on a row of their own. `claude_marks`, `‹‹`, start what
 /// Claude writes the same way and in the same color, since both say who starts: their characters
-/// tell the user's lines from Claude's once the scrollback is copied, without colors.
-pub fn marks() -> Span {
+/// tell the user's lines from Claude's once the scrollback is copied, without colors. They point
+/// the way the text goes, from the user to Claude and back.
+/// Ref: <https://curl.se/docs/manpage.html#-v>, whose verbose output marks the same way: "A line
+/// starting with '>' means "header data" sent by curl, '<' means "header data" received by curl"
+pub fn user_marks() -> Span {
     Span::new("››", MARK)
+}
+
+pub fn claude_marks() -> Span {
+    Span::new("‹‹", MARK)
 }
 
 /// The marks in front of what Claude writes, on a row of their own.
 pub fn reply_mark() -> Line {
-    Line::from(Span::new("‹‹", MARK))
+    Line::from(claude_marks())
 }
 
 /// The marks in front of a narration, which the API sends only as a summary of what Claude
@@ -273,7 +280,7 @@ pub fn reply_mark() -> Line {
 /// ` · summarized`, so claudio's words stay off a line of words from elsewhere, as a `Notice`
 /// keeps them. It is dim, since it says something about the text, which is what the user reads.
 pub fn summarized_reply_mark() -> Line {
-    Line::from([Span::new("‹‹", MARK), Span::new(" summarized", SUBDUED)])
+    Line::from([claude_marks(), Span::new(" summarized", SUBDUED)])
 }
 
 /// The question in front of an answer.
@@ -286,9 +293,9 @@ pub fn answer_label(question: &str) -> Line {
     ])
 }
 
-/// A press of a key: the first, or the second in a row, which confirms a first that loses
-/// something.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A press of a key: the first, or the second in a row, which confirms a first press whose
+/// action loses something.
+#[derive(Debug, PartialEq)]
 enum Press {
     Once(KeyEvent),
     Again(KeyEvent),
@@ -304,7 +311,7 @@ impl std::fmt::Display for Press {
 }
 
 /// What a press does, which the user can learn from where they look, like `Ctrl+C stops`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Hint<'a> {
     press: Press,
     /// What the press does, from a verb, in as few words as read well.

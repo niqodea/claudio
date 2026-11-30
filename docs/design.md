@@ -12,7 +12,7 @@ A decision about one part of the code is in a comment on that code, and how to u
 ## What claudio takes on
 
 claudio takes on something only when, without it, the user would switch to the interactive Claude Code.
-It also takes on what the conversation would otherwise hide, like a compaction of the context.
+claudio also takes on what the conversation would otherwise hide, like a compaction of the context.
 claudio adds a feature only once its absence gets in the way of real use, never because Claude Code's docs list it.
 claudio prefers one general mechanism to a special case for each command: `:` sends any command to Claude Code as written, and the answer shows as any reply does.
 claudio need not do everything Claude Code does, since `claudio claude run --resume <id>` opens the same session in the interactive Claude Code.

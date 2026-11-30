@@ -49,7 +49,7 @@ For anything claudio lacks, `claudio claude run --resume <id>` opens the same se
 
 - [The user guide](docs/guide.md) has every key, command and color, and the settings of claudio's config file.
 - [The design document](docs/design.md) has the decisions that shape all of claudio.
-- [The contributing guide](CONTRIBUTING.md) says where each fact goes and how to run the tests.
+- [The contributing guide](CONTRIBUTING.md) says how to report a bug, suggest a feature and send a change.
 
 ## License
 

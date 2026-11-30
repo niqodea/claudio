@@ -1,21 +1,44 @@
 # Contributing
 
-## Where a reason goes
+<!--
+The sections follow what open source guides ask a contributing file to hold: a welcome, how to report a bug and suggest a feature, how to set up and run the tests, and how to send a change, with setup the README already covers linked rather than repeated
+Ref: https://opensource.guide/starting-a-project/, "Writing your contributing guidelines"
+Ref: https://mozillascience.github.io/working-open-workshop/contributing/
+-->
 
-Each decision is written down once, where someone changing the code will see it:
+Thank you for helping with claudio.
+To learn what claudio is and how to install it, start with the [README](README.md).
 
-- A decision that affects one part of the code goes in that code's comment, on the item it explains.
-- A decision that shapes all of claudio, rather than one part of the code, goes in [`docs/design.md`](docs/design.md).
-- What users see goes in [`docs/guide.md`](docs/guide.md), without the reasons.
-- [`README.md`](README.md) holds only what a new user needs to decide to try claudio, install it and get through a first session. Its highlights are what sets claudio apart. Every other fact it links to in the guide, rather than repeating it.
+## Report a bug
 
-A reason states a fact that holds on its own, never which other code relies on it.
-Where another place needs the same reason, it points to the one place that holds it, rather than repeating it.
+Open an [issue](https://github.com/niqodea/claudio/issues) that says:
 
-This follows [A Philosophy of Software Design](https://web.stanford.edu/~ouster/cgi-bin/book.php), section 16.4: "document each design decision exactly once".
-It also follows [Google's documentation guide](https://google.github.io/styleguide/docguide/best_practices.html): "'Why' explanations are for inline comments".
+- what you did, what you expected, and what happened instead
+- the commit of claudio you built, which `git rev-parse HEAD` prints in your clone
+- your operating system and terminal, and tmux's version if you use it
 
-## Tests
+A [debug log](docs/guide.md#debug-log) of the session shows what claudio and Claude Code sent each other.
+The log holds the whole conversation, so read it before you attach it.
+
+## Suggest a feature
+
+Before you suggest a feature, read [what claudio takes on](docs/design.md#what-claudio-takes-on).
+Then open an issue that says what you were doing when you needed the feature, and what you did instead.
+
+## Set up
+
+claudio builds with the Rust version that `rust-toolchain.toml` pins, which rustup installs on the first build.
+Clone the repository, install the Claude Code that claudio runs, sign in to your Claude account, and run your build:
+
+```sh
+git clone https://github.com/niqodea/claudio
+cd claudio
+cargo run --bin claudio -- claude install
+cargo run --bin claudio -- claude run auth login
+cargo run --bin claudio
+```
+
+## Run the tests
 
 Before committing, run `./lint` and the tests.
 
@@ -38,3 +61,30 @@ Then run every test but the contract checks with those programs first on `PATH`:
 ./install-test-deps
 PATH="$PWD/test-deps/bin:$PATH" cargo test --all-features
 ```
+
+## Send a change
+
+For a change bigger than a small fix, open an issue first, so that we agree on the change before you write the code.
+
+A pull request holds one change with its tests, and passes `./lint` and the tests above.
+Each commit message is one line in the [Conventional Commits](https://www.conventionalcommits.org) format, like `fix: keep the keys typed while claudio waits for the terminal`.
+Every line claudio writes on screen follows the rules in `src/wording.rs`.
+
+### Where a reason goes
+
+Each decision is written down once, where someone changing the code will see it:
+
+- A decision that affects one part of the code goes in that code's comment, on the item it explains.
+- A decision that shapes all of claudio, rather than one part of the code, goes in [`docs/design.md`](docs/design.md).
+- What users see goes in [`docs/guide.md`](docs/guide.md), without the reasons.
+- [`README.md`](README.md) holds only what a new user needs to decide to try claudio, install it and get through a first session. Its highlights are what sets claudio apart. Every other fact it links to in the guide, rather than repeating it.
+
+A reason states a fact that holds on its own, never which other code relies on it.
+Where another place needs the same reason, it points to the one place that holds it, rather than repeating it.
+
+This follows [A Philosophy of Software Design](https://web.stanford.edu/~ouster/cgi-bin/book.php), section 16.4: "document each design decision exactly once".
+It also follows [Google's documentation guide](https://google.github.io/styleguide/docguide/best_practices.html): "'Why' explanations are for inline comments".
+
+## License
+
+By sending a change, you agree to release it under claudio's [MIT License](LICENSE).

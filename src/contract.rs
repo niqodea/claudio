@@ -607,21 +607,21 @@ pub(crate) fn a_call_moved_to_the_background_is_told(fake: &Hermetic) -> Result<
         run.send_message(MOVED_CALL_MESSAGE)?;
         let mut lines = run.read_until(is_tool_use)?;
         run.send(&protocol::Command::Message {
-            id: "claudio-check-move",
+            id: MOVE_MESSAGE_ID,
             text: REPLY_OK_MESSAGE,
         })?;
         run.send(&protocol::Command::SendNow {
             request_id: "claudio-check-send-now".to_string(),
-            message_id: "claudio-check-move",
+            message_id: MOVE_MESSAGE_ID,
         })?;
         lines.extend(run.read_until(is_no_background_task)?);
         Ok(lines)
     })?;
-    compare(TASK_KINDS, &lines, &moved_call())
+    compare(MOVE_KINDS, &lines, &moved_call())
 }
 
-/// Seen with Claude Code: a move to the background by a call's id, sent right before a
-/// message with send now, ends before Claude Code reads the send now, which then finds nothing
+/// Seen with Claude Code: a move to the background by a call's id, sent after a message and
+/// right before its send now, ends before Claude Code reads the send now, which then finds nothing
 /// that runs in the foreground, and spares the subagent the call started. Claude Code alone
 /// stops the turn for a subagent that runs in the foreground, and the subagent with it. The
 /// move leaves the subagent's own command in the foreground, where the subagent waits for it.
@@ -635,22 +635,22 @@ pub(crate) fn a_call_moved_by_its_id_makes_way_for_send_now(fake: &Hermetic) -> 
             .iter()
             .find(|line| line["subtype"] == "task_started")
             .map_or("", |line| line["tool_use_id"].as_str().unwrap_or(""));
+        run.send(&protocol::Command::Message {
+            id: MOVE_MESSAGE_ID,
+            text: REPLY_OK_MESSAGE,
+        })?;
         run.send(&protocol::Command::Background {
             request_id: "claudio-check-background".to_string(),
             tool_use_id: agent_call,
         })?;
-        run.send(&protocol::Command::Message {
-            id: "claudio-check-move",
-            text: REPLY_OK_MESSAGE,
-        })?;
         run.send(&protocol::Command::SendNow {
             request_id: "claudio-check-send-now".to_string(),
-            message_id: "claudio-check-move",
+            message_id: MOVE_MESSAGE_ID,
         })?;
         lines.extend(run.read_until(is_no_background_task)?);
         Ok(lines)
     })?;
-    compare(TASK_KINDS, &lines, &moved_subagent())
+    compare(MOVE_KINDS, &lines, &moved_subagent())
 }
 
 /// Seen with Claude Code: a message sent while Claude works, without send now, waits in Claude
@@ -719,7 +719,7 @@ pub fn withdrawn_messages() -> Vec<String> {
         json!({"type": "control_response", "response": {"subtype": "success", "request_id": format!("withdraw-{id}"), "response": response}}).to_string()
     };
     vec![
-        lifecycle("claudio-check", "started"),
+        lifecycle(CHECK_MESSAGE_ID, "started"),
         lifecycle(first, "queued"),
         lifecycle(second, "queued"),
         lifecycle(second, "cancelled"),
@@ -740,8 +740,18 @@ pub use crate::fake_api::SLOW_REPLY;
 /// The line that says the message `id` is in `state` of Claude Code's queue, like `started`.
 #[must_use]
 pub fn lifecycle(id: &str, state: &str) -> String {
-    json!({"type": "command_lifecycle", "command_uuid": id, "state": state}).to_string()
+    command_lifecycle(id, state).to_string()
 }
+
+fn command_lifecycle(id: &str, state: &str) -> Value {
+    json!({"type": "command_lifecycle", "command_uuid": id, "state": state})
+}
+
+/// The id of the message that starts a check's turn.
+pub const CHECK_MESSAGE_ID: &str = "claudio-check";
+/// The id of the message that a check sends while a call runs in the foreground, and makes way
+/// for.
+pub const MOVE_MESSAGE_ID: &str = "claudio-check-move";
 
 /// What Claude Code writes for two messages sent while Claude writes the turn's last reply,
 /// without the turns' other lines.
@@ -753,13 +763,13 @@ pub fn queued_messages() -> Vec<String> {
     let turn_end = json!({"type": "result", "subtype": "success"}).to_string();
     let [first, second] = QUEUED_MESSAGE_IDS;
     vec![
-        lifecycle("claudio-check", "queued"),
-        lifecycle("claudio-check", "started"),
+        lifecycle(CHECK_MESSAGE_ID, "queued"),
+        lifecycle(CHECK_MESSAGE_ID, "started"),
         lifecycle(first, "queued"),
         lifecycle(second, "queued"),
         text(SLOW_REPLY),
         turn_end.clone(),
-        lifecycle("claudio-check", "completed"),
+        lifecycle(CHECK_MESSAGE_ID, "completed"),
         lifecycle(first, "started"),
         lifecycle(second, "started"),
         text("ok"),
@@ -807,6 +817,7 @@ pub fn moved_subagent() -> Vec<String> {
     }
     let agent_tasks = |tasks: Vec<Value>| json!({"type": "system", "subtype": "background_tasks_changed", "tasks": tasks});
     let lines = [
+        command_lifecycle(CHECK_MESSAGE_ID, "started"),
         tool_use(call, "Agent", &input),
         json!({
             "type": "system",
@@ -837,6 +848,7 @@ pub fn moved_subagent() -> Vec<String> {
             call,
             &format!("Async agent launched successfully.\nagentId: {AGENT_TASK_ID}"),
         ),
+        command_lifecycle(MOVE_MESSAGE_ID, "started"),
         task_notification(
             command,
             "completed",
@@ -1176,6 +1188,18 @@ pub(crate) fn a_stop_of_a_task_that_ended_succeeds(fake: &Hermetic) -> Result<()
     }
 }
 
+/// The kinds of event that the checks of a move to the background compare: those of tasks, and
+/// when Claude reads the messages.
+const MOVE_KINDS: &[&str] = &[
+    "message read",
+    "tool use",
+    "task started",
+    "task backgrounded",
+    "background",
+    "tool result",
+    "task ended",
+];
+
 /// The kinds of event that the checks of tasks compare.
 const TASK_KINDS: &[&str] = &[
     "tool use",
@@ -1389,6 +1413,7 @@ pub fn moved_call() -> Vec<String> {
     let description = "Run sleep 4";
     let call = "toolu_moved";
     let lines = [
+        command_lifecycle(CHECK_MESSAGE_ID, "started"),
         tool_use(
             call,
             "Bash",
@@ -1410,6 +1435,7 @@ pub fn moved_call() -> Vec<String> {
                  being written to: /tmp/claude-1000/tasks/{TASK_ID}.output"
             ),
         ),
+        command_lifecycle(MOVE_MESSAGE_ID, "started"),
         task_notification(
             call,
             "completed",
@@ -1917,7 +1943,7 @@ impl Run {
 
     fn send_message(&mut self, text: &str) -> Result<(), String> {
         self.send(&protocol::Command::Message {
-            id: "claudio-check",
+            id: CHECK_MESSAGE_ID,
             text,
         })
     }

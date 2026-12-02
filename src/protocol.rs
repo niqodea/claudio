@@ -1919,7 +1919,7 @@ mod tests {
 
     #[test]
     fn only_a_move_to_the_background_tells_of_a_task_change() {
-        let moved = &contract::moved_call()[3];
+        let moved = &contract::moved_call()[4];
         let events = read_events(moved).expect("a readable line");
         assert!(matches!(
             events.as_slice(),

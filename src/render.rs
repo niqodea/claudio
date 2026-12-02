@@ -1561,7 +1561,7 @@ mod tests {
         let mut output = output_after_message();
         let moved = contract::moved_call();
         // The call, its start, its move, and its result, without the list that holds the task
-        show_lines(&mut output, &[&moved[..2], &moved[3..5]].concat());
+        show_lines(&mut output, &[&moved[1..3], &moved[4..6]].concat());
         let task = |id: &str| Task {
             id: id.to_string(),
             description: String::new(),

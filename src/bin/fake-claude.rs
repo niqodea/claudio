@@ -12,7 +12,9 @@
 //! questions, a plan, and calls to allow of Bash, Edit, Write, `WebFetch` and an MCP tool. A turn
 //! that asks ends once all its requests are answered. The messages of the checks of a slow
 //! permission check, of a narration and of tasks get those checks' lines, and an interrupt, send
-//! now's too, gets the rest of a call that waits for one. The held command of the checks runs
+//! now's too, gets the rest of a call that waits for one. Each message's start is told as the fake
+//! takes it up, except one sent while a call waits in the foreground: it waits in the queue until
+//! the call moves to the background, and starts where those checks tell Claude reads it. The held command of the checks runs
 //! until its release file appears, and the fake exits only after it ends, as Claude Code waits
 //! for its background tasks once its input closes. A signal that ends Claude Code ends the fake
 //! by its default action, and the fake's tasks with it, since they run in its process.
@@ -85,6 +87,7 @@ fn main() {
         asks_waiting: 0,
         held: None,
         slow: None,
+        behind_call: Vec::new(),
     };
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -119,6 +122,8 @@ struct Fake {
     held: Option<JoinHandle<()>>,
     /// The queue of the slow reply's turn, and the thread that ends it.
     slow: Option<(SlowQueue, JoinHandle<()>)>,
+    /// The ids of the messages that wait behind a call in the foreground, until it moves.
+    behind_call: Vec<String>,
 }
 
 /// The ids of the messages that wait for the slow reply's turn to end, none once it ended.
@@ -139,7 +144,8 @@ impl Fake {
             }
             Some("cancel_async_message") => self.withdraw(message),
             Some("interrupt") if !self.on_interrupt.is_empty() => {
-                for line in std::mem::take(&mut self.on_interrupt) {
+                let lines = std::mem::take(&mut self.on_interrupt);
+                for line in self.with_behind_call(lines) {
                     send(&line);
                 }
                 self.end_turn();
@@ -154,6 +160,7 @@ impl Fake {
             }
             Some("background_tasks") if !self.on_background.is_empty() => {
                 let lines = std::mem::take(&mut self.on_background);
+                let lines = self.with_behind_call(lines);
                 self.send_task(&lines, 3);
                 return true;
             }
@@ -175,7 +182,7 @@ impl Fake {
                 self.state("idle");
             }
         }
-        if message["type"] != "user" || self.queue(message) {
+        if message["type"] != "user" || self.queue(message) || self.wait_behind_call(message) {
             return;
         }
         let text = message["message"]["content"].as_str().unwrap_or_default();
@@ -227,19 +234,19 @@ impl Fake {
             contract::HELD_TASK_MESSAGE => return self.send_held_task(),
             contract::PID_TASK_MESSAGE => return self.send_pid_task(),
             contract::REPLY_OK_MESSAGE => return self.send_turn(&[text_line("ok")]),
-            contract::SLOW_REPLY_MESSAGE => return self.send_slow_reply(message),
+            contract::SLOW_REPLY_MESSAGE => return self.send_slow_reply(),
             LONG_LINE_MESSAGE => return self.send_long_line(),
             TABLES_MESSAGE => return self.send_turn(&[text_line(TABLES)]),
             SUGGEST_MESSAGE => return self.send_suggested_turn(),
             PROSE_AND_CODE_MESSAGE => return self.send_turn(&[text_line(PROSE_AND_CODE)]),
             contract::MOVED_CALL_MESSAGE => {
-                return self.wait_for_interrupt(&contract::moved_call());
+                return self.wait_for_interrupt(&contract::moved_call(), 2);
             }
             contract::MOVED_SUBAGENT_MESSAGE => {
                 return self.wait_for_background(&contract::moved_subagent());
             }
             contract::STOPPED_CALL_MESSAGE => {
-                return self.wait_for_interrupt(&contract::stopped_call());
+                return self.wait_for_interrupt(&contract::stopped_call(), 1);
             }
             text if text.starts_with("Stop ") && text.ends_with(" with TaskStop") => {
                 self.on_stop.clear();
@@ -327,6 +334,19 @@ impl Fake {
         true
     }
 
+    /// Keeps the message waiting while a call waits in the foreground, and gives whether it did.
+    /// Otherwise Claude reads the message at once.
+    fn wait_behind_call(&mut self, message: &Value) -> bool {
+        let id = message["uuid"].as_str().unwrap_or_default();
+        send(&contract::lifecycle(id, "queued"));
+        if !self.on_interrupt.is_empty() || !self.on_background.is_empty() {
+            self.behind_call.push(id.to_string());
+            return true;
+        }
+        send(&contract::lifecycle(id, "started"));
+        false
+    }
+
     /// Takes the message the withdrawal `message` names back out of the queue, and answers
     /// whether it did, as Claude Code does.
     fn withdraw(&self, message: &Value) {
@@ -352,9 +372,7 @@ impl Fake {
 
     /// Sends the slow reply to `message`: its start at once, then its end after a while, on a
     /// thread, and the turn of the messages that waited meanwhile.
-    fn send_slow_reply(&mut self, message: &Value) {
-        let id = message["uuid"].as_str().unwrap_or_default();
-        send(&contract::lifecycle(id, "started"));
+    fn send_slow_reply(&mut self) {
         send(&text_delta(0, contract::SLOW_REPLY).to_string());
         let queue = Arc::new(Mutex::new(Some(Vec::<String>::new())));
         let (thread_queue, sends_states) = (Arc::clone(&queue), self.sends_states);
@@ -422,16 +440,21 @@ impl Fake {
         self.send_held_task();
     }
 
-    /// Sends the call that starts `lines`, and keeps the rest for the interrupt that ends it.
-    fn wait_for_interrupt(&mut self, lines: &[String]) {
-        let (call, rest) = lines.split_first().expect("a call");
-        send(call);
+    /// Sends the first `start_lines` of `lines`, the call and the start of its task, if any,
+    /// and keeps the rest for the interrupt that ends it.
+    fn wait_for_interrupt(&mut self, lines: &[String], start_lines: usize) {
+        let lines = without_check_start(lines);
+        let (start, rest) = lines.split_at(start_lines);
+        for line in start {
+            send(line);
+        }
         self.on_interrupt = rest.to_vec();
     }
 
     /// Sends the subagent's call and start, and its command's, which start `lines`, and keeps
     /// the rest for the move to the background that ends the turn.
     fn wait_for_background(&mut self, lines: &[String]) {
+        let lines = without_check_start(lines);
         let (start, rest) = lines.split_at(4);
         for line in start {
             send(line);
@@ -441,6 +464,23 @@ impl Fake {
 
     fn end_turn(&self) {
         end_turn(self.sends_states);
+    }
+
+    /// `lines` with the start of the message that the move made way for, as the checks tell it,
+    /// told for each message that waited behind the call instead. With no such start, as for a
+    /// call that stops, they start after `lines`, as Claude Code reads what waits once the turn
+    /// ends.
+    fn with_behind_call(&mut self, mut lines: Vec<String>) -> Vec<String> {
+        let starts = (std::mem::take(&mut self.behind_call).iter())
+            .map(|id| contract::lifecycle(id, "started"))
+            .collect::<Vec<_>>();
+        match (lines.iter()).position(|line| is_lifecycle_of(line, contract::MOVE_MESSAGE_ID)) {
+            Some(index) => {
+                lines.splice(index..=index, starts);
+            }
+            None => lines.extend(starts),
+        }
+        lines
     }
 
     fn session_id(&self) -> String {
@@ -456,6 +496,21 @@ impl Fake {
 
 fn send(line: &str) {
     println!("{line}");
+}
+
+/// The lines of a check, without the start of the check's own message, which the fake tells as
+/// it takes the message up.
+fn without_check_start(lines: &[String]) -> Vec<String> {
+    (lines.iter())
+        .filter(|line| !is_lifecycle_of(line, contract::CHECK_MESSAGE_ID))
+        .cloned()
+        .collect()
+}
+
+/// Whether `line` tells where the message `id` is in Claude Code's queue.
+fn is_lifecycle_of(line: &str, id: &str) -> bool {
+    serde_json::from_str::<Value>(line)
+        .is_ok_and(|line| line["type"] == "command_lifecycle" && line["command_uuid"] == id)
 }
 
 /// Sends `end`, the lines of a background task's end, then Claude's turn on it, as

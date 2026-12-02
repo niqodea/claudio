@@ -193,7 +193,7 @@ pub struct View {
 }
 
 /// What a session key does. `Edit` changes the text through the user's editor, and `Pop` and
-/// `Stop` add queued messages to it.
+/// the keys that stop Claude's turn add queued messages to it.
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum SessionKey {
     /// Ctrl+C: stops Claude's turn, refusing what Claude asks. While a clear or the end waits, it
@@ -367,33 +367,27 @@ pub enum OnMessage {
     /// Runs the command line's command of Claude Code's, written without its `/`, as `Send`
     /// sends a message.
     Run(Sending),
-    /// Stops Claude's turn, with one press when it refuses no question, and takes the messages
-    /// `queued` back into the box. The user stops a turn that went wrong, which the messages
-    /// queued during it may no longer fit, and a message taken back costs one Enter to send
-    /// again, where one sent cannot be taken back. Codex takes its queued messages back the same
-    /// way when the user stops a turn.
-    /// Ref: <https://forge.lthn.ai/core/core-agent-ide/commit/f2603a4e505ba3f0c682ee44d2d6c99daf3a1c5c>,
-    /// Codex's "restore them into the composer" on a stop
-    Stop { stop: TurnStop, queued: Vec<String> },
+    /// Stops Claude's turn, with one press when it refuses no question.
+    Stop(Stopping),
     /// Takes the queued message with this id, the newest, back into the box.
     Pop(String),
     /// Stops everything that runs: the turn that runs, if any, as `stop` says, and the tasks
     /// that run in the background, by their ids, never none, since with none it is a `Stop`.
     Kill {
-        stop: Option<TurnStop>,
+        stop: Option<Stopping>,
         tasks: Vec<String>,
     },
     /// Forces the pending clear: stops the turn that runs, if any, as `stop` says, and the
     /// tasks in the background that the clear waits for, by their ids, after which it clears.
     ForceClear {
-        stop: Option<TurnStop>,
+        stop: Option<Stopping>,
         tasks: Vec<String>,
     },
     /// Clears the context, which holds something, after stopping the turn that runs, if any.
     /// Whether it waits for the tasks in the background is decided as it goes, rather than with
     /// the key, under the lock that notes the tasks, so the end of the last one never slips past
     /// it.
-    Clear(Option<TurnStop>),
+    Clear(Option<Stopping>),
     /// Ends the session's input, after which the session waits for what `Wait` names.
     End(Wait),
 }
@@ -487,6 +481,19 @@ pub struct Sending {
     pub is_cold: bool,
 }
 
+/// A stop of Claude's turn while the user writes a message, which also takes the messages
+/// `queued` back into the box, whatever key stops the turn. The user stops a turn that went
+/// wrong, which the messages queued during it may no longer fit, and a message taken back costs
+/// one Enter to send again, where one sent cannot be taken back. Codex takes its queued messages
+/// back the same way when the user stops a turn.
+/// Ref: <https://forge.lthn.ai/core/core-agent-ide/commit/f2603a4e505ba3f0c682ee44d2d6c99daf3a1c5c>,
+/// Codex's "restore them into the composer" on a stop
+#[derive(Clone, Debug, PartialEq)]
+pub struct Stopping {
+    pub how: TurnStop,
+    pub queued: Vec<String>,
+}
+
 /// How Claude's turn stops: by refusing the questions it waits on, which ends it, or with an
 /// interrupt.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -502,24 +509,26 @@ impl Effect for OnMessage {
             // Code hands one it does not know to Claude, so a typo becomes a call
             OnMessage::Send(sending) => sending.loss("sends"),
             OnMessage::Run(sending) => sending.loss("runs the command"),
-            OnMessage::Stop {
-                stop: TurnStop::Refuse(count),
+            OnMessage::Stop(Stopping {
+                how: TurnStop::Refuse(count),
                 ..
-            } => Some(format!("refuses {}", questions(*count))),
+            }) => Some(format!("refuses {}", questions(*count))),
             // A forced clear's label row names what it stops before the press, a pending clear
             // leaves no question waiting, and a popped message comes back into the box
-            OnMessage::Stop {
-                stop: TurnStop::Interrupt,
+            OnMessage::Stop(Stopping {
+                how: TurnStop::Interrupt,
                 ..
-            }
+            })
             | OnMessage::ForceClear { .. }
             | OnMessage::Pop(_) => None,
-            OnMessage::Kill { stop, tasks } => Some(kill_loss(*stop, tasks.len())),
+            OnMessage::Kill { stop, tasks } => {
+                Some(kill_loss(stop.as_ref().map(|stop| stop.how), tasks.len()))
+            }
             // The session goes on in a new one, but the clear loses the cache, and what the turn
             // that runs would have done
             OnMessage::Clear(stop) => {
-                let stop = match stop {
-                    Some(TurnStop::Refuse(count)) => format!("refuses {} and ", questions(*count)),
+                let stop = match stop.as_ref().map(|stop| stop.how) {
+                    Some(TurnStop::Refuse(count)) => format!("refuses {} and ", questions(count)),
                     Some(TurnStop::Interrupt) => "stops claude and ".to_string(),
                     None => String::new(),
                 };
@@ -602,13 +611,13 @@ impl Reading for Writing {
 
     fn effect(&self, action: Action, stakes: Stakes) -> Option<OnMessage> {
         // A turn that waits on questions stops as they are refused
-        let turn_stop = match (self.waiting, stakes.is_working) {
+        let how = match (self.waiting, stakes.is_working) {
             (0, false) => None,
             (0, true) => Some(TurnStop::Interrupt),
             (count, _) => Some(TurnStop::Refuse(count)),
         };
-        let stop = turn_stop.map(|stop| OnMessage::Stop {
-            stop,
+        let turn_stop = how.map(|how| Stopping {
+            how,
             queued: stakes.queued.to_vec(),
         });
         // The box keeps its text for the session the clear starts, as a clear always does
@@ -625,8 +634,10 @@ impl Reading for Writing {
                     tasks: stakes.background.to_vec(),
                 })
             }
-            Action::Session(SessionKey::Stop) => stop,
-            Action::Session(SessionKey::Kill) if stakes.background.is_empty() => stop,
+            Action::Session(SessionKey::Stop) => turn_stop.map(OnMessage::Stop),
+            Action::Session(SessionKey::Kill) if stakes.background.is_empty() => {
+                turn_stop.map(OnMessage::Stop)
+            }
             Action::Session(SessionKey::Kill) => Some(OnMessage::Kill {
                 stop: turn_stop,
                 tasks: stakes.background.to_vec(),
@@ -1376,29 +1387,70 @@ mod tests {
     }
 
     #[test]
-    fn ctrl_q_pops_the_newest_queued_message_and_ctrl_c_takes_them_all_back() {
+    fn ctrl_q_pops_the_newest_queued_message() {
         let pop = Action::Session(SessionKey::Pop);
-        let stop = Action::Session(SessionKey::Stop);
         let ids = ["older".to_string(), "newest".to_string()];
         let queued = Stakes {
             is_working: true,
             queued: &ids,
             ..WARM
         };
-        let reading = Writing { waiting: 0 };
-        assert_eq!(reading.effect(pop, WARM), None);
+        assert_eq!(Writing { waiting: 0 }.effect(pop, WARM), None);
         assert_eq!(
-            reading.effect(pop, queued),
+            Writing { waiting: 0 }.effect(pop, queued),
             Some(OnMessage::Pop("newest".to_string()))
         );
+        assert_eq!(writing(0).loss(pop, queued), None);
+    }
+
+    #[test]
+    fn every_key_that_stops_the_turn_takes_the_queued_messages_back() {
+        let ids = ["older".to_string(), "newest".to_string()];
+        let tasks = ["a".to_string()];
+        let queued = Stakes {
+            is_working: true,
+            queued: &ids,
+            ..WARM
+        };
+        let background = Stakes {
+            background: &tasks,
+            ..queued
+        };
+        let pending = Stakes {
+            is_clear_pending: true,
+            ..background
+        };
+        let stop = Some(Stopping {
+            how: TurnStop::Interrupt,
+            queued: ids.to_vec(),
+        });
+        let effect = |key, stakes| Writing { waiting: 0 }.effect(Action::Session(key), stakes);
         assert_eq!(
-            reading.effect(stop, queued),
-            Some(OnMessage::Stop {
-                stop: TurnStop::Interrupt,
-                queued: ids.to_vec(),
+            effect(SessionKey::Stop, queued),
+            stop.clone().map(OnMessage::Stop)
+        );
+        assert_eq!(
+            effect(SessionKey::Kill, queued),
+            stop.clone().map(OnMessage::Stop)
+        );
+        assert_eq!(
+            effect(SessionKey::Kill, background),
+            Some(OnMessage::Kill {
+                stop: stop.clone(),
+                tasks: tasks.to_vec(),
             })
         );
-        assert_eq!(writing(0).loss(pop, queued), None);
+        assert_eq!(
+            effect(SessionKey::Stop, pending),
+            Some(OnMessage::ForceClear {
+                stop: stop.clone(),
+                tasks: tasks.to_vec(),
+            })
+        );
+        assert_eq!(
+            effect(SessionKey::Clear, queued),
+            Some(OnMessage::Clear(stop))
+        );
     }
 
     #[test]
@@ -1415,10 +1467,10 @@ mod tests {
         assert_eq!(Writing { waiting: 0 }.effect(clear, fresh), None);
         assert_eq!(
             Writing { waiting: 2 }.effect(stop, WARM),
-            Some(OnMessage::Stop {
-                stop: TurnStop::Refuse(2),
+            Some(OnMessage::Stop(Stopping {
+                how: TurnStop::Refuse(2),
                 queued: Vec::new(),
-            })
+            }))
         );
     }
 }

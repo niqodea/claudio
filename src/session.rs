@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use crate::claude_input::ClaudeInput;
 use crate::input_line::{InputLine, Outcome};
-use crate::keys::{OnEnding, OnMessage, OnQuestion, TurnStop};
+use crate::keys::{OnEnding, OnMessage, OnQuestion, Stopping, TurnStop};
 use crate::limits;
 use crate::log::{self, Record};
 use crate::picker::Draft;
@@ -198,18 +198,13 @@ impl<'a> Conversation<'a> {
                 self.refuse_questions(questions)?;
                 self.run_command(&sending.text)?;
             }
-            // Taken back before the stop, since Claude Code reads what still waits once the turn
-            // stops
-            OnMessage::Stop { stop, queued } => {
-                self.withdraw(queued, Withdrawal::Stop)?;
-                self.stop_turn(*stop, questions)?;
-            }
+            OnMessage::Stop(stop) => self.stop_turn(stop, questions)?,
             OnMessage::Pop(id) => self.withdraw(slice::from_ref(id), Withdrawal::Pop)?,
             // Stopping is all a forced clear needs: a held clear goes once its tasks end, and a
             // sent one once the turn ends
             OnMessage::Kill { stop, tasks } | OnMessage::ForceClear { stop, tasks } => {
                 if let Some(stop) = stop {
-                    self.stop_turn(*stop, questions)?;
+                    self.stop_turn(stop, questions)?;
                 }
                 for task_id in tasks {
                     let request_id = self.next_request_id();
@@ -222,7 +217,7 @@ impl<'a> Conversation<'a> {
             // The conversation marks the clear once Claude Code tells it
             OnMessage::Clear(stop) => {
                 if let Some(stop) = stop {
-                    self.stop_turn(*stop, questions)?;
+                    self.stop_turn(stop, questions)?;
                 }
                 self.clear()?;
             }
@@ -253,9 +248,11 @@ impl<'a> Conversation<'a> {
     }
 
     /// Stops Claude's turn as `stop` says: the turn that waits on questions ends as they are
-    /// refused, and another one with an interrupt.
-    fn stop_turn(&mut self, stop: TurnStop, questions: &mut Questions) -> Result<(), String> {
-        match stop {
+    /// refused, and another one with an interrupt. The queued messages are taken back first,
+    /// since Claude Code reads what still waits once the turn stops.
+    fn stop_turn(&mut self, stop: &Stopping, questions: &mut Questions) -> Result<(), String> {
+        self.withdraw(&stop.queued, Withdrawal::Stop)?;
+        match stop.how {
             TurnStop::Refuse(_) => self.refuse_questions(questions),
             TurnStop::Interrupt => self.interrupt(Interruption::Stop),
         }

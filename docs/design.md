@@ -23,6 +23,18 @@ So claudio leaves these out on purpose:
 - a key or a list for what Claude Code's settings already set, like the permission mode
 - completion and checks that need a list of Claude Code's commands, since such a list goes stale with each new version
 
+## What Claude Code reports
+
+claudio shows what Claude Code reports, once Claude Code reports it, rather than what claudio expects from what it sent.
+A message or a command shows once Claude Code takes it up, a turn ends as stopped when Claude Code says an abort ended it, and the context holds the tokens Claude Code last told.
+What claudio sent tells nothing of what Claude Code did with it: a message can wait in a queue, a command runs only once the turn ends, and an interrupt finds no turn to stop when the turn ended first.
+Only claudio's own acts show at once, like the answer it gave to Claude's request, and claudio keeps a model of its own only for what Claude Code does not report, like the age of the cache.
+`src/contract.rs` checks each report claudio relies on against the real Claude Code.
+
+- Ref: <https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md>, where "fields in `status` should be the most recent observations of actual state", and the system is "level-based rather than edge-based", which "enables robust behavior in the presence of missed intermediate state changes"
+- Ref: <https://builder.aws.com/content/3F08f7GPFiZMCgXD8gny6OjxR0Z/challenges-with-distributed-systems>, where a client "doesn’t always know if the request succeeded"
+- Ref: <https://react.dev/reference/react/useOptimistic>, the accepted exception, a prediction shown for speed, which holds only while it waits: "Optimistic state only renders while an Action is in progress"
+
 ## The scrollback
 
 The conversation is meant to be read again later, in the scrollback, by search or as a copy.

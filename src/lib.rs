@@ -41,6 +41,7 @@ mod wording;
 mod work;
 mod wrap;
 
+use std::collections::VecDeque;
 use std::env;
 use std::io::{BufRead, BufReader};
 use std::iter::Peekable;
@@ -95,20 +96,63 @@ struct Shared {
     /// The messages the user sent while Claude worked that Claude has not read yet, oldest
     /// first. The conversation shows each once Claude reads it, where Claude reads it.
     queue: Vec<Queued>,
-    /// The messages Claude Code took back out of its queue that the box has not taken yet, in
-    /// the order Claude Code took them back.
+    /// The commands the user ran that Claude Code has not taken up yet. The conversation shows
+    /// each once Claude Code takes it up, as for a message.
+    sent_commands: Vec<SentCommand>,
+    /// The keys' requests to take queued messages back, in the order of the keys, until the box
+    /// gets their messages.
+    asked_back: VecDeque<AskedBack>,
+    /// What Claude Code took back out of its queue that the box has not taken yet, a key's worth
+    /// each, in the order of the keys.
     withdrawn: Vec<Withdrawn>,
     /// Whether Claude read a message that the user asked back before Claude Code could take it
     /// back, which the label row says until the user's next key.
     is_withdrawal_late: bool,
+    /// The way claudio makes for a queued message, from the first move of a call to the
+    /// background until Claude Code answered every move. Claude Code answers every request, so
+    /// the way ends. Were a move left unanswered, no later message would make way, and each
+    /// would wait for the calls to end.
+    making_way: Option<MakingWay>,
+}
+
+/// The way claudio makes for the queued message `message_id`.
+struct MakingWay {
+    message_id: String,
+    /// The calls whose move to the background Claude Code has yet to answer.
+    waiting: Vec<String>,
+    /// Claude Code's reason for refusing a move, once it refused one.
+    refusal: Option<String>,
 }
 
 /// A message that waits in Claude Code's queue, by the id claudio sent it with.
 struct Queued {
     id: String,
     text: String,
-    /// The key that asked Claude Code to take the message back, none while nobody did.
-    withdrawal: Option<Withdrawal>,
+    /// How the message comes back to the box, none while nobody asked it back.
+    back: Option<Back>,
+}
+
+/// How a queued message comes back to the box.
+#[derive(Clone, Copy, PartialEq)]
+enum Back {
+    /// A key asked it back, and Claude Code has yet to answer.
+    Asked,
+    /// Claude Code took it back, and it waits to go to the box with the other messages of its
+    /// key, after those of the keys before.
+    Taken,
+}
+
+/// A key's request that Claude Code take the queued messages `ids` back into the box.
+struct AskedBack {
+    ids: Vec<String>,
+    withdrawal: Withdrawal,
+}
+
+/// A command of Claude Code's that the user ran, written without its `/`, by the id claudio sent
+/// it with.
+struct SentCommand {
+    id: String,
+    command: String,
 }
 
 /// The key that asks Claude Code to take queued messages back into the box, which decides where
@@ -121,7 +165,8 @@ pub enum Withdrawal {
     Stop,
 }
 
-/// A message Claude Code took back out of its queue, for the box.
+/// What Claude Code took back out of its queue for one key, for the box: a popped message, or
+/// all the messages a stop took back, oldest first, a line each.
 pub struct Withdrawn {
     pub text: String,
     pub withdrawal: Withdrawal,
@@ -138,7 +183,13 @@ enum Clear {
     None,
     /// Held while tasks run in the background, for `hold_clear`'s reason.
     Held,
-    /// Sent to Claude Code, which has not reported the new session yet.
+    /// Sent to Claude Code, which has not reported the new session yet. Claude Code keeps a
+    /// queued `/clear` through an interrupt and runs it after, and only a withdrawal, which
+    /// claudio never asks for a clear, takes one out of its queue, so the report always comes.
+    /// Were Claude Code ever to drop a clear, the session would stay here, taking no message
+    /// and refusing every question, until claudio restarts.
+    ///
+    /// Undocumented: [`crate::contract::a_clear_outlasts_an_interrupt`]
     Sent,
 }
 
@@ -189,6 +240,15 @@ impl Shared {
         self.context.reset();
     }
 
+    /// Shows the compaction of the context from `before` tokens to `after`, which the context
+    /// then holds, when Claude Code tells it.
+    fn note_compacted(&mut self, before: u64, after: Option<u64>) {
+        self.output.show_compacted(before, after);
+        if let Some(after) = after {
+            self.context.note_compacted(after);
+        }
+    }
+
     fn note_state(&mut self, state: State) {
         // A turn Claude Code starts on its own, like for a background task's end, moves the
         // conversation on too
@@ -204,7 +264,7 @@ impl Shared {
         self.queue.push(Queued {
             id: id.to_string(),
             text: text.to_string(),
-            withdrawal: None,
+            back: None,
         });
     }
 
@@ -213,17 +273,47 @@ impl Shared {
     /// at the next tool result or the turn's end by itself, and send now would stop the turn. A
     /// message that joins the queue and a task that starts each change one side of this, so
     /// each checks it under the lock that notes the change, and the one that comes second sees
-    /// the first.
-    fn plan_way(&self) -> Option<MakeWay> {
-        let oldest = self
-            .queue
-            .iter()
-            .find(|queued| queued.withdrawal.is_none())?;
-        let calls = self.work.foreground_calls();
-        (!calls.is_empty()).then(|| MakeWay {
-            calls,
-            message_id: oldest.id.clone(),
-        })
+    /// the first. The plan moves only the calls that the way being made does not move yet, and
+    /// joins them to it.
+    fn plan_way(&mut self) -> Option<MakeWay> {
+        let oldest = self.queue.iter().find(|queued| queued.back.is_none())?;
+        let message_id = oldest.id.clone();
+        let calls: Vec<String> = (self.work.foreground_calls().into_iter())
+            .filter(|call| (self.making_way.as_ref()).is_none_or(|way| !way.waiting.contains(call)))
+            .collect();
+        if calls.is_empty() {
+            return None;
+        }
+        let way = self.making_way.get_or_insert_with(|| MakingWay {
+            message_id,
+            waiting: Vec::new(),
+            refusal: None,
+        });
+        way.waiting.extend(calls.iter().cloned());
+        Some(MakeWay { calls })
+    }
+
+    /// Notes Claude Code's answer to the move of the call `call`, refused for the reason
+    /// `refusal` when it is some. Once every move is answered, the message goes now, or, after
+    /// a refusal, waits in the queue, and the conversation says why.
+    fn note_moved(&mut self, call: &str, refusal: Option<String>, forward: &dyn Fn(Input)) {
+        let Some(way) = &mut self.making_way else {
+            return;
+        };
+        way.waiting.retain(|waiting| waiting != call);
+        if way.refusal.is_none() {
+            way.refusal = refusal;
+        }
+        if !way.waiting.is_empty() {
+            return;
+        }
+        let Some(way) = self.making_way.take() else {
+            return;
+        };
+        match way.refusal {
+            None => forward(Input::SendNow(way.message_id)),
+            Some(reason) => self.output.show_unmoved(&reason),
+        }
     }
 
     /// Takes the message `id` out of the queue, and gives its text, when it waits there.
@@ -232,65 +322,118 @@ impl Shared {
         Some(self.queue.remove(index).text)
     }
 
-    /// Shows the message `id` from the queue once Claude reads it, where Claude reads it.
+    /// Puts the command `id`, which the user ran, among those Claude Code has yet to take up.
+    fn queue_command(&mut self, id: &str, command: &str) {
+        self.sent_commands.push(SentCommand {
+            id: id.to_string(),
+            command: command.to_string(),
+        });
+    }
+
+    /// Takes the command `id` out of those Claude Code has yet to take up, and gives it, when it
+    /// is there.
+    fn take_command(&mut self, id: &str) -> Option<String> {
+        let index = self.sent_commands.iter().position(|sent| sent.id == id)?;
+        Some(self.sent_commands.remove(index).command)
+    }
+
+    /// Shows what the user sent with the id `id`, a message or a command, once Claude Code takes
+    /// it up, where it takes it up, as docs/design.md tells.
     fn note_read(&mut self, id: &str) {
         if let Some(text) = self.take_queued(id) {
             self.output.show_message(&text);
+        } else if let Some(command) = self.take_command(id) {
+            self.output.show_command(&command);
         }
     }
 
-    /// Says that Claude Code dropped the message `id` from the queue, before Claude read it. A
-    /// message the user asked back goes to the box instead, once Claude Code answers the request.
+    /// Says that Claude Code dropped what the user sent with the id `id`, a message or a command,
+    /// before it took it up. A message the user asked back goes to the box instead, once Claude
+    /// Code answers the request.
     fn note_dropped(&mut self, id: &str) {
         let is_asked_back =
-            (self.queue.iter()).any(|queued| queued.id == id && queued.withdrawal.is_some());
+            (self.queue.iter()).any(|queued| queued.id == id && queued.back.is_some());
         if is_asked_back {
             return;
         }
         if let Some(text) = self.take_queued(id) {
             self.output.show_dropped_message(&text);
+        } else if let Some(command) = self.take_command(id) {
+            self.output.show_dropped_message(&format!("/{command}"));
         }
     }
 
-    /// Marks the messages `ids` as asked back by `withdrawal`.
+    /// Marks the messages `ids` as asked back by the key that `withdrawal` names.
     fn ask_back(&mut self, ids: &[String], withdrawal: Withdrawal) {
         for queued in &mut self.queue {
             if ids.contains(&queued.id) {
-                queued.withdrawal = Some(withdrawal);
+                queued.back = Some(Back::Asked);
             }
         }
+        self.asked_back.push_back(AskedBack {
+            ids: ids.to_vec(),
+            withdrawal,
+        });
     }
 
-    /// Gives the box the message `id`, which Claude Code took back out of its queue.
+    /// Notes that Claude Code took the message `id` back out of its queue.
     fn note_withdrawn(&mut self, id: &str) {
-        let Some(index) = self.queue.iter().position(|queued| queued.id == id) else {
-            return;
-        };
-        let queued = self.queue.remove(index);
-        if let Some(withdrawal) = queued.withdrawal {
-            self.withdrawn.push(Withdrawn {
-                text: queued.text,
-                withdrawal,
-            });
+        for queued in &mut self.queue {
+            if queued.id == id && queued.back == Some(Back::Asked) {
+                queued.back = Some(Back::Taken);
+            }
         }
+        self.release_withdrawn();
     }
 
     /// Notes that Claude Code kept the message `id`, which Claude read before the request to take
-    /// it back. The conversation showed the message already, as Claude read it, unless Claude
-    /// Code kept it waiting, where it stays.
+    /// it back, as the conversation showed, or which Claude Code keeps waiting, where it stays.
     fn note_kept(&mut self, id: &str) {
+        let mut is_queued = false;
         for queued in &mut self.queue {
             if queued.id == id {
-                queued.withdrawal = None;
+                queued.back = None;
+                is_queued = true;
             }
         }
-        self.is_withdrawal_late = true;
+        if !is_queued {
+            self.is_withdrawal_late = true;
+        }
+        self.release_withdrawn();
+    }
+
+    /// Gives the box the messages each key took back, as one text in the queue's order, once
+    /// Claude Code answered about every message the key asked back, key by key in the order of
+    /// the keys. So the box shows the same however Claude Code orders or spaces its answers, and
+    /// one undo takes a key's messages out.
+    fn release_withdrawn(&mut self) {
+        while let Some(key) = self.asked_back.pop_front() {
+            let is_waiting = (self.queue.iter())
+                .any(|queued| queued.back == Some(Back::Asked) && key.ids.contains(&queued.id));
+            if is_waiting {
+                self.asked_back.push_front(key);
+                return;
+            }
+            let (taken, rest): (Vec<Queued>, Vec<Queued>) = (std::mem::take(&mut self.queue))
+                .into_iter()
+                .partition(|queued| {
+                    queued.back == Some(Back::Taken) && key.ids.contains(&queued.id)
+                });
+            self.queue = rest;
+            if !taken.is_empty() {
+                let texts: Vec<String> = taken.into_iter().map(|queued| queued.text).collect();
+                self.withdrawn.push(Withdrawn {
+                    text: texts.join("\n"),
+                    withdrawal: key.withdrawal,
+                });
+            }
+        }
     }
 
     /// The ids of the queued messages that nobody asked back yet, oldest first.
     fn queued_ids(&self) -> Vec<String> {
         (self.queue.iter())
-            .filter(|queued| queued.withdrawal.is_none())
+            .filter(|queued| queued.back.is_none())
             .map(|queued| queued.id.clone())
             .collect()
     }
@@ -313,7 +456,7 @@ impl Shared {
             Event::Text(text) => self.output.show_text(&text),
             Event::TextEnd(text) => self.output.show_text_end(&text),
             Event::Narration(text) => self.output.show_narration(&text),
-            Event::Compacted { before, after } => self.output.show_compacted(before, after),
+            Event::Compacted { before, after } => self.note_compacted(before, after),
             Event::Unknown { part, name, line } => {
                 self.output.show_unknown(part, &name, &line);
             }
@@ -335,8 +478,9 @@ impl Shared {
             Event::MessageDropped(id) => self.note_dropped(&id),
             Event::MessageWithdrawn(id) => self.note_withdrawn(&id),
             Event::MessageKept(id) => self.note_kept(&id),
-            Event::TurnEnd { failure } => {
-                self.output.show_turn_end(failure.as_deref());
+            Event::Moved { call, refusal } => self.note_moved(&call, refusal, forward),
+            Event::TurnEnd(end) => {
+                self.output.show_turn_end(&end);
                 forward(Input::TurnEnded);
             }
             Event::SettingsErrors(errors) => self.output.show_settings_errors(&errors),
@@ -504,8 +648,11 @@ fn run() -> Result<Exit, String> {
         clear: Clear::None,
         suggestion: None,
         queue: Vec::new(),
+        sent_commands: Vec::new(),
+        asked_back: VecDeque::new(),
         withdrawn: Vec::new(),
         is_withdrawal_late: false,
+        making_way: None,
     }));
     let (input_sender, inputs) = mpsc::channel();
 
@@ -850,8 +997,11 @@ mod tests {
             clear: Clear::None,
             suggestion: None,
             queue: Vec::new(),
+            sent_commands: Vec::new(),
+            asked_back: VecDeque::new(),
             withdrawn: Vec::new(),
             is_withdrawal_late: false,
+            making_way: None,
         }
     }
 
@@ -859,7 +1009,7 @@ mod tests {
         shared.queue.push(Queued {
             id: id.to_string(),
             text: text.to_string(),
-            withdrawal: None,
+            back: None,
         });
     }
 
@@ -925,6 +1075,83 @@ mod tests {
         assert_eq!(note_all(&mut shared, started()), 0);
     }
 
+    /// `shared` with the message `m` queued behind the calls `a` and `b`, whose moves wait for
+    /// Claude Code's answers.
+    fn making_way() -> Shared {
+        let mut shared = shared();
+        for (call, task) in [("a", "t1"), ("b", "t2")] {
+            note_all(
+                &mut shared,
+                vec![
+                    Event::ToolUse(protocol::ToolUse {
+                        id: call.to_string(),
+                        name: "Bash".to_string(),
+                        input: serde_json::Map::new(),
+                        subagent: None,
+                    }),
+                    Event::TaskStarted {
+                        task_id: task.to_string(),
+                        tool_use_id: Some(call.to_string()),
+                        kind: Kind::Command,
+                        place: Place::Foreground,
+                        description: "Run sleep 4".to_string(),
+                    },
+                ],
+            );
+        }
+        queue(&mut shared, "m", "hello");
+        let mut calls = shared.plan_way().expect("a plan").calls;
+        calls.sort();
+        assert_eq!(calls, ["a", "b"]);
+        shared
+    }
+
+    /// The messages that `events` ask the main thread to send now.
+    fn sent_now(shared: &mut Shared, events: Vec<Event>) -> Vec<String> {
+        let sent = RefCell::new(Vec::new());
+        for event in events {
+            shared.note(event, &|input| {
+                if let Input::SendNow(id) = input {
+                    sent.borrow_mut().push(id);
+                }
+            });
+        }
+        sent.into_inner()
+    }
+
+    fn moved(call: &str, refusal: Option<&str>) -> Event {
+        Event::Moved {
+            call: call.to_string(),
+            refusal: refusal.map(str::to_string),
+        }
+    }
+
+    #[test]
+    fn a_message_goes_now_once_claude_code_moved_every_call() {
+        let mut shared = making_way();
+        assert_eq!(
+            sent_now(&mut shared, vec![moved("a", None)]),
+            Vec::<String>::new()
+        );
+        assert_eq!(sent_now(&mut shared, vec![moved("b", None)]), ["m"]);
+        assert!(shared.making_way.is_none());
+    }
+
+    #[test]
+    fn a_refused_move_leaves_the_message_in_the_queue_and_says_why() {
+        let mut shared = making_way();
+        shared.output.take_lines();
+        let refusal = "Background tasks are disabled in this session.";
+        let events = vec![moved("a", Some(refusal)), moved("b", None)];
+        assert_eq!(sent_now(&mut shared, events), Vec::<String>::new());
+        assert_eq!(shared.queued_ids(), ["m"]);
+        let lines: Vec<String> = (shared.output.take_lines().iter())
+            .map(text::Line::text)
+            .collect();
+        assert!(lines.iter().any(|line| line.contains(refusal)));
+        assert!(shared.making_way.is_none());
+    }
+
     #[test]
     fn a_withdrawn_message_goes_to_the_box_and_a_read_one_to_the_conversation() {
         let mut shared = shared();
@@ -949,6 +1176,69 @@ mod tests {
             .filter(|line| !line.is_empty())
             .collect();
         assert_eq!(lines, ["››", "first"]);
+    }
+
+    #[test]
+    fn a_stop_gives_the_box_its_messages_as_one_once_each_is_answered() {
+        let mut shared = shared();
+        queue(&mut shared, "a", "first");
+        queue(&mut shared, "b", "second");
+        shared.ask_back(&["a".to_string(), "b".to_string()], Withdrawal::Stop);
+        note_all(&mut shared, vec![Event::MessageWithdrawn("b".to_string())]);
+        assert!(shared.withdrawn.is_empty());
+        note_all(&mut shared, vec![Event::MessageWithdrawn("a".to_string())]);
+        let withdrawn: Vec<(&str, Withdrawal)> = (shared.withdrawn.iter())
+            .map(|message| (message.text.as_str(), message.withdrawal))
+            .collect();
+        assert_eq!(withdrawn, [("first\nsecond", Withdrawal::Stop)]);
+    }
+
+    #[test]
+    fn the_box_gets_each_keys_messages_in_the_order_of_the_keys_whatever_order_the_answers_come_in()
+    {
+        let mut shared = shared();
+        queue(&mut shared, "a", "first");
+        queue(&mut shared, "b", "second");
+        queue(&mut shared, "c", "third");
+        shared.ask_back(&["c".to_string()], Withdrawal::Pop);
+        shared.ask_back(&["a".to_string(), "b".to_string()], Withdrawal::Stop);
+        let withdrawn = |id: &str| Event::MessageWithdrawn(id.to_string());
+        note_all(&mut shared, vec![withdrawn("b"), withdrawn("a")]);
+        assert!(shared.withdrawn.is_empty());
+        note_all(&mut shared, vec![withdrawn("c")]);
+        let withdrawn: Vec<(&str, Withdrawal)> = (shared.withdrawn.iter())
+            .map(|message| (message.text.as_str(), message.withdrawal))
+            .collect();
+        assert_eq!(
+            withdrawn,
+            [
+                ("third", Withdrawal::Pop),
+                ("first\nsecond", Withdrawal::Stop)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_message_claude_code_keeps_waiting_is_not_already_sent() {
+        let mut shared = shared();
+        queue(&mut shared, "a", "first");
+        shared.ask_back(&["a".to_string()], Withdrawal::Pop);
+        note_all(&mut shared, vec![Event::MessageKept("a".to_string())]);
+        assert!(!shared.is_withdrawal_late);
+        assert_eq!(shared.queued_ids(), ["a"]);
+    }
+
+    #[test]
+    fn a_command_shows_once_claude_code_takes_it_up() {
+        let mut shared = shared();
+        shared.queue_command("c", "cost");
+        assert_eq!(shared.output.take_lines(), Vec::new());
+        note_all(&mut shared, vec![Event::MessageRead("c".to_string())]);
+        let lines: Vec<String> = (shared.output.take_lines().iter())
+            .map(text::Line::text)
+            .collect();
+        assert!(lines.iter().any(|line| line == "›› /cost"));
+        assert!(shared.sent_commands.is_empty());
     }
 
     #[test]

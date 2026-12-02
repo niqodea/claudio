@@ -22,6 +22,8 @@ const MCP_REQUEST_ID: &str = "mcp";
 const EFFORT_REQUEST_ID: &str = "effort";
 /// The start of the id of a withdrawal's request, which the withdrawn message's id ends.
 const WITHDRAW_REQUEST_PREFIX: &str = "withdraw-";
+/// The start of the id of a move to the background, which ends with the call's id.
+const MOVE_REQUEST_PREFIX: &str = "move-";
 
 /// Something Claude Code reported.
 pub enum Event {
@@ -115,11 +117,14 @@ pub enum Event {
     /// Claude Code kept the message with this id, which claudio asked to take back, since Claude
     /// read it already.
     MessageKept(String),
-    /// The end of a turn, with the reason Claude Code gives when the turn ended before its work
-    /// was done.
-    TurnEnd {
-        failure: Option<String>,
+    /// Claude Code answered the move of the call `call` to the background: it moved the call, or
+    /// it found no task of the call to move, or it refused, for the reason `refusal`.
+    Moved {
+        call: String,
+        refusal: Option<String>,
     },
+    /// The end of a turn.
+    TurnEnd(TurnEnd),
     /// What Claude Code predicts the user sends next, after a turn.
     Suggestion(String),
     /// Settings files Claude Code skipped, so none of their rules or hooks apply.
@@ -279,11 +284,37 @@ impl ToolUse {
     }
 }
 
+/// How a turn ended, as Claude Code tells it.
+#[derive(Debug, PartialEq)]
+pub enum TurnEnd {
+    /// The turn ended with its work done, which Claude Code tells as a success. A turn that send
+    /// now ended early, for Claude to read a message, is one: its calls go on in the background,
+    /// and Claude Code tells the abort only as the success's `terminal_reason`.
+    ///
+    /// Undocumented: [`crate::contract::a_call_moved_to_the_background_is_told`]
+    Done,
+    /// An abort ended the turn before its work was done, like the user's stop or refusal, which
+    /// Claude Code tells as a failure, and its own terminal shows as stopped.
+    ///
+    /// Ref: <https://code.claude.com/docs/en/agent-sdk/python>, on `ClaudeSDKClient`'s interrupt,
+    /// where `terminal_reason` is `aborted_streaming` or `aborted_tools` "for interrupted turns"
+    Stopped,
+    /// The turn failed, for the reason Claude Code gives.
+    Failed(String),
+}
+
 pub struct ToolResult {
     pub tool_use_id: String,
     /// None when the result holds content but no text, like references to tools.
     pub text: Option<String>,
     pub is_error: bool,
+    /// Whether the user refused the call or stopped it as it ran, as Claude Code marks it:
+    /// `user-rejected` for a stop or a refusal without a reason, and a rejection whose source is
+    /// the user for a refusal with one.
+    ///
+    /// Undocumented: [`crate::contract::a_stopped_call_gets_its_result`],
+    /// [`crate::contract::a_refused_call_is_marked_as_the_users`]
+    pub is_rejected: bool,
     /// The subagent whose call the result answers, none for Claude's own call.
     pub subagent: Option<SubagentId>,
 }
@@ -375,9 +406,12 @@ pub enum Command<'a> {
         text: &'a str,
     },
     /// Runs one of Claude Code's commands, written without its `/`, like `clear`, which clears
-    /// the context and starts a new session. Claude Code runs a command right after a turn it
-    /// was told to stop.
+    /// the context and starts a new session, and which Claude Code tells by the id, as a
+    /// message. Claude Code runs a command right after a turn it was told to stop.
+    ///
+    /// Undocumented: [`crate::contract::a_command_is_told_as_it_runs`]
     Run {
+        id: &'a str,
         command: &'a str,
     },
     Answer(&'a Ask, Answer),
@@ -387,23 +421,32 @@ pub enum Command<'a> {
     /// Moves the task of the call `tool_use_id` to the background, and leaves the tasks of other
     /// calls as they are, a subagent's own calls among them. Claude Code answers with success
     /// for a call with no task that runs in the foreground too, and refuses the request in a
-    /// session whose background tasks are turned off, a refusal that ends claudio's session with
-    /// Claude Code's reason.
+    /// session whose background tasks are turned off.
     ///
-    /// Ref: `SDKControlBackgroundTasksRequest` in `sdk.d.ts`
-    /// Undocumented: [`crate::contract::a_call_moved_by_its_id_makes_way_for_send_now`], for the
-    /// move ending before a send now sent right after it
+    /// Ref: <https://code.claude.com/docs/en/agent-sdk/typescript>, on `backgroundTasks()`,
+    /// which gives `false` when "the `toolUseId` you passed matched no foreground task", and "If
+    /// background tasks are disabled for the session, such as with
+    /// `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS`, the promise rejects instead and nothing is
+    /// backgrounded"
     Background {
-        request_id: String,
         tool_use_id: &'a str,
     },
-    /// Has Claude Code make way for the message with this id, which it already holds, as the
-    /// send-now key of Claude Code's terminal does: it moves what the running turn waits on to
-    /// the background where it can, and stops the turn otherwise. It does nothing when no turn
-    /// runs or the running turn already took the message in, so it never stops the turn that
-    /// answers the message.
+    /// Has Claude read at once the message with this id, which Claude Code already holds, as the
+    /// send-now key of Claude Code's terminal does: the running turn ends, and Claude reads the
+    /// message in a turn of its own. A turn whose calls went to the background first ends as a
+    /// success. It does nothing when no turn runs or the running turn already took the message
+    /// in, so it never stops the turn that answers the message.
     ///
-    /// Undocumented: [`crate::contract::send_now_is_announced`]
+    /// Claude Code also makes way for a message sent with `priority: "now"`, which `SDKUserMessage`
+    /// in `sdk.d.ts` lists with no word on what it does. Tried once, with a command that runs in
+    /// the foreground, the command moved to the background, and Claude read the message in the
+    /// same turn. claudio sends send now instead, which Claude Code announces in its init, while
+    /// it announces no effect of the priority.
+    ///
+    /// Undocumented: [`crate::contract::send_now_is_announced`], for its fields,
+    /// [`crate::contract::a_call_moved_to_the_background_is_told`], for the turn's end, and
+    /// [`crate::contract::a_late_send_now_leaves_the_turn_alone`], for a message Claude reads
+    /// already
     SendNow {
         request_id: String,
         message_id: &'a str,
@@ -474,9 +517,10 @@ impl Command<'_> {
             }),
             // Claude Code runs a message that starts with / as a command, so this one carries no
             // mark of a message composed by the client
-            Command::Run { command } => json!({
+            Command::Run { id, command } => json!({
                 "type": "user",
                 "session_id": "",
+                "uuid": id,
                 "message": {"role": "user", "content": format!("/{command}")},
                 "parent_tool_use_id": null,
             }),
@@ -484,11 +528,8 @@ impl Command<'_> {
             Command::Interrupt { request_id } => {
                 control_request(request_id, &json!({"subtype": "interrupt"}))
             }
-            Command::Background {
-                request_id,
-                tool_use_id,
-            } => control_request(
-                request_id,
+            Command::Background { tool_use_id } => control_request(
+                &format!("{MOVE_REQUEST_PREFIX}{tool_use_id}"),
                 &json!({"subtype": "background_tasks", "tool_use_id": tool_use_id}),
             ),
             Command::SendNow {
@@ -618,9 +659,11 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
             message,
             agent_id,
             is_replay: false,
+            tool_result_meta,
         } => Shown(read_user(
             message,
             agent_id.map(SubagentId::new).as_ref(),
+            &tool_result_meta,
             line,
         )),
         Message::ControlRequest {
@@ -643,13 +686,23 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
         ))]),
         Message::ControlResponse {
             response: Reply::Error { request_id, error },
-        } => return Err(format!("Claude Code refused request {request_id}: {error}")),
-        Message::Result { subtype } if subtype == "success" => {
-            Shown(vec![Event::TurnEnd { failure: None }])
-        }
-        Message::Result { subtype } => Shown(vec![Event::TurnEnd {
-            failure: Some(subtype),
+        } if request_id.starts_with(MOVE_REQUEST_PREFIX) => Shown(vec![Event::Moved {
+            call: request_id[MOVE_REQUEST_PREFIX.len()..].to_string(),
+            refusal: Some(error),
         }]),
+        Message::ControlResponse {
+            response: Reply::Error { request_id, error },
+        } => return Err(format!("Claude Code refused request {request_id}: {error}")),
+        Message::Result { subtype, .. } if subtype == "success" => {
+            Shown(vec![Event::TurnEnd(TurnEnd::Done)])
+        }
+        Message::Result {
+            terminal_reason: Some(reason),
+            ..
+        } if reason == "aborted_streaming" || reason == "aborted_tools" => {
+            Shown(vec![Event::TurnEnd(TurnEnd::Stopped)])
+        }
+        Message::Result { subtype, .. } => Shown(vec![Event::TurnEnd(TurnEnd::Failed(subtype))]),
         Message::RateLimitEvent { rate_limit_info } => Shown(vec![read_limits(rate_limit_info)]),
         Message::PromptSuggestion { suggestion } => Shown(vec![Event::Suggestion(suggestion)]),
         Message::ConversationReset { session_id } => Shown(vec![Event::Reset {
@@ -751,7 +804,12 @@ fn read_assistant(
 
 /// The events of the tool results a user message carries, those of `subagent` when it is some,
 /// from `line`.
-fn read_user(message: Body, subagent: Option<&SubagentId>, line: &str) -> Vec<Event> {
+fn read_user(
+    message: Body,
+    subagent: Option<&SubagentId>,
+    meta: &[ToolResultMeta],
+    line: &str,
+) -> Vec<Event> {
     (message.content.into_blocks().into_iter().enumerate())
         .flat_map(|(index, block)| match block {
             Block::ToolResult {
@@ -761,10 +819,17 @@ fn read_user(message: Body, subagent: Option<&SubagentId>, line: &str) -> Vec<Ev
             } => {
                 let (text, unknown_block) =
                     content.map_or((Some(String::new()), None), ResultContent::into_text);
+                let is_rejected = meta.iter().any(|meta| {
+                    meta.id == tool_use_id
+                        && (meta.non_execution_kind.as_deref() == Some("user-rejected")
+                            || (meta.permission_decision.as_ref())
+                                .is_some_and(|decision| decision.source == "user_reject"))
+                });
                 let result = Shown(vec![Event::ToolResult(ToolResult {
                     tool_use_id,
                     text,
                     is_error,
+                    is_rejected,
                     subagent: subagent.cloned(),
                 })]);
                 let unknown_block = unknown_block.map(|inner| {
@@ -981,7 +1046,13 @@ fn read_response(request_id: &str, response: Option<Value>) -> Result<Vec<Event>
         _ if let Some(id) = request_id.strip_prefix(WITHDRAW_REQUEST_PREFIX) => {
             read_withdrawal(id, response)
         }
-        // The other requests sent are interrupts, moves to the background and stops of tasks,
+        _ if let Some(call) = request_id.strip_prefix(MOVE_REQUEST_PREFIX) => {
+            Ok(vec![Event::Moved {
+                call: call.to_string(),
+                refusal: None,
+            }])
+        }
+        // The other requests sent are interrupts, send now and stops of tasks,
         // whose success needs no word, and asks for the plan's usage, whose answer can hold an old
         // share with nothing to tell so
         _ => Ok(vec![]),
@@ -1200,6 +1271,8 @@ enum Message {
         /// output after `/compact`.
         #[serde(rename = "isReplay", default)]
         is_replay: bool,
+        #[serde(default)]
+        tool_result_meta: Vec<ToolResultMeta>,
     },
     ControlRequest {
         request_id: String,
@@ -1210,6 +1283,9 @@ enum Message {
     },
     Result {
         subtype: String,
+        /// Why the turn ended, which tells a turn an abort ended from one that failed, as both
+        /// have the `subtype` `error_during_execution`.
+        terminal_reason: Option<String>,
     },
     RateLimitEvent {
         rate_limit_info: RateLimitInfo,
@@ -1504,6 +1580,20 @@ impl From<ApiUsage> for Usage {
         });
         Usage { tokens, cache_ttl }
     }
+}
+
+/// What Claude Code tells of the results of a user message's calls, by the call's id: why the
+/// call did not run, when it did not, and who decided on its permission, when someone did.
+#[derive(Deserialize)]
+struct ToolResultMeta {
+    id: String,
+    non_execution_kind: Option<String>,
+    permission_decision: Option<PermissionDecision>,
+}
+
+#[derive(Deserialize)]
+struct PermissionDecision {
+    source: String,
 }
 
 #[derive(Deserialize)]
@@ -2637,10 +2727,31 @@ mod tests {
     }
 
     #[test]
+    fn an_abort_stops_a_turn_only_when_the_turn_fails() {
+        let end = |line: Value| read_events(&line.to_string()).expect("events");
+        assert!(matches!(
+            end(
+                json!({"type": "result", "subtype": "success", "terminal_reason": "aborted_tools"})
+            )[..],
+            [Event::TurnEnd(TurnEnd::Done)]
+        ));
+        assert!(matches!(
+            end(
+                json!({"type": "result", "subtype": "error_during_execution", "terminal_reason": "aborted_tools"})
+            )[..],
+            [Event::TurnEnd(TurnEnd::Stopped)]
+        ));
+    }
+
+    #[test]
     fn a_command_runs_without_the_mark_of_the_client() {
-        let line: Value =
-            serde_json::from_str(&Command::Run { command: "compact" }.to_line()).expect("JSON");
+        let command = Command::Run {
+            id: "c",
+            command: "compact",
+        };
+        let line: Value = serde_json::from_str(&command.to_line()).expect("JSON");
         assert_eq!(line["message"]["content"], "/compact");
+        assert_eq!(line["uuid"], "c");
         assert!(line.get("client_composed").is_none());
     }
 }

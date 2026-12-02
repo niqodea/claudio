@@ -18,16 +18,27 @@ use crate::log::{self, Record};
 use crate::picker::Draft;
 use crate::protocol::{Answer, Ask, AskKind, Command};
 use crate::questions::{Questions, Sent};
-use crate::render::Interruption;
 use crate::termination::Termination;
 use crate::{Shared, Withdrawal, lock};
 
 /// How to make way for a message that waits behind calls that run in the foreground: move the
-/// `calls` to the background, where they go on, and have Claude read the queue from the message
-/// `message_id` on, as Claude Code's own send-now key does.
+/// `calls` to the background, where they go on, and once Claude Code accepts every move, have
+/// Claude read the queue from the message on, as Claude Code's own send-now key does. Claude Code alone moves only some kinds of task, and stops the turn with the others,
+/// subagents among them, so the moves go first. A refused move leaves the message in the
+/// queue, which Claude reads once the calls end.
+///
+/// Undocumented: [`crate::contract::a_call_moved_by_its_id_makes_way_for_send_now`]
 pub struct MakeWay {
     pub calls: Vec<String>,
-    pub message_id: String,
+}
+
+impl MakeWay {
+    /// The moves of the calls to the background.
+    pub fn moves(&self) -> Vec<Command<'_>> {
+        (self.calls.iter())
+            .map(|call| Command::Background { tool_use_id: call })
+            .collect()
+    }
 }
 
 /// What the main thread acts on: what Claude Code asks, or a signal that asks claudio to end.
@@ -41,6 +52,9 @@ pub enum Input {
     HeldClear,
     /// A message waits behind calls that run in the foreground, which the plan moves.
     MakeWay(MakeWay),
+    /// Claude Code moved the calls that the message with this id waited behind, so Claude can
+    /// read it now.
+    SendNow(String),
     /// A turn ended, which can be a command, like `/effort` or `/clear`.
     TurnEnded,
     /// Claude Code ended.
@@ -131,15 +145,24 @@ impl<'a> Conversation<'a> {
                     continue;
                 }
                 Some(Input::HeldClear) => {
-                    self.send(&Command::Run { command: "clear" })?;
+                    self.send_clear()?;
                     continue;
                 }
                 Some(Input::MakeWay(plan)) => {
                     self.make_way(&plan)?;
                     continue;
                 }
-                // Claude Code answers these from what it holds, without going to the network. A
+                Some(Input::SendNow(message_id)) => {
+                    let request_id = self.next_request_id();
+                    self.send(&Command::SendNow {
+                        request_id,
+                        message_id: &message_id,
+                    })?;
+                    continue;
+                }
+                // Claude Code answers these from what it holds, with no request to the API. A
                 // turn can be a command, like `/effort` or `/clear`, that changes what they tell
+                // Undocumented: [`crate::contract::the_status_requests_stay_local`]
                 Some(Input::TurnEnded) => {
                     self.send(&Command::GetEffort)?;
                     self.send(&Command::GetContext)?;
@@ -193,7 +216,7 @@ impl<'a> Conversation<'a> {
                 return Ok(Some((String::new(), false)));
             }
             // Claude Code runs a command once the turn that runs ends, and cancels the questions
-            // that wait for it, as for a message
+            // that wait for it
             OnMessage::Run(sending) => {
                 self.refuse_questions(questions)?;
                 self.run_command(&sending.text)?;
@@ -226,25 +249,36 @@ impl<'a> Conversation<'a> {
         Ok(Some((text, false)))
     }
 
-    /// Runs one of Claude Code's commands, written without its `/`, and marks it as the user's. A
-    /// clear waits for the background, however the user asks for it.
+    /// Runs one of Claude Code's commands, written without its `/`, which the conversation
+    /// shows as the user's once Claude Code takes it up. A clear waits for the background,
+    /// however the user asks for it.
     fn run_command(&mut self, command: &str) -> Result<(), String> {
         let command = command.trim();
-        lock(&self.session.shared).output.show_command(command);
         if command == "clear" {
-            self.clear()
-        } else {
-            self.send(&Command::Run { command })
+            return self.clear();
         }
+        let id = Uuid::new_v4().to_string();
+        lock(&self.session.shared).queue_command(&id, command);
+        self.send(&Command::Run { id: &id, command })
     }
 
     /// Clears the context now, or once no task runs in the background, as `Shared::hold_clear`
     /// decides.
     fn clear(&mut self) -> Result<(), String> {
         if lock(&self.session.shared).hold_clear() {
-            self.send(&Command::Run { command: "clear" })?;
+            self.send_clear()?;
         }
         Ok(())
+    }
+
+    /// Sends the `/clear`, which the conversation shows by the boundary it marks once Claude
+    /// Code tells of the new session, whichever key asked for it.
+    fn send_clear(&mut self) -> Result<(), String> {
+        let id = Uuid::new_v4().to_string();
+        self.send(&Command::Run {
+            id: &id,
+            command: "clear",
+        })
     }
 
     /// Stops Claude's turn as `stop` says: the turn that waits on questions ends as they are
@@ -254,12 +288,12 @@ impl<'a> Conversation<'a> {
         self.withdraw(&stop.queued, Withdrawal::Stop)?;
         match stop.how {
             TurnStop::Refuse(_) => self.refuse_questions(questions),
-            TurnStop::Interrupt => self.interrupt(Interruption::Stop),
+            TurnStop::Interrupt => self.interrupt(),
         }
     }
 
-    /// Refuses every question that waits. Claude Code cancels them for a message or a command
-    /// the user sends, and claudio keeps a cancelled question, so it refuses them first.
+    /// Refuses every question that waits. A message or a command the user sends refuses them
+    /// first, so that Enter names its loss, as [`crate::keys::Writing`] says.
     fn refuse_questions(&mut self, questions: &mut Questions) -> Result<(), String> {
         for ask in questions.remove_all() {
             self.reply(&ask, Answer::Deny)?;
@@ -340,17 +374,13 @@ impl<'a> Conversation<'a> {
         let shared = &mut *guard;
         let (output, work) = (&mut shared.output, &shared.work);
         let is_decision = !matches!(ask.kind, AskKind::Questions(_));
-        // The result of a refused tool repeats the refusal
         match &answer {
             Answer::Deny => {
-                output.hide_result(&ask.tool_use_id);
-                output.note_interrupt(Interruption::Stop);
                 if is_decision {
                     output.show_decision(work, ask, "refused", None);
                 }
             }
             Answer::Explain { reason } => {
-                output.hide_result(&ask.tool_use_id);
                 output.show_decision(work, ask, "refused", Some(reason));
             }
             Answer::Allow { .. } if is_decision => {
@@ -385,35 +415,20 @@ impl<'a> Conversation<'a> {
         }
     }
 
-    /// Makes way as `plan` says. Claude Code alone moves only some kinds of task, and stops the
-    /// turn with the others, subagents among them, so claudio moves each call by its id first.
-    /// Send now cancels a question that waits, and claudio keeps a cancelled question, so
-    /// callers refuse every waiting question first.
-    ///
-    /// Undocumented: [`crate::contract::a_call_moved_by_its_id_makes_way_for_send_now`]
+    /// Sends the moves of `plan`, which send now follows as [`MakeWay`] says. Send now cancels a
+    /// question that waits, and claudio keeps a cancelled question, so callers refuse every
+    /// waiting question first.
     fn make_way(&mut self, plan: &MakeWay) -> Result<(), String> {
-        for call in &plan.calls {
-            let request_id = self.next_request_id();
-            self.send(&Command::Background {
-                request_id,
-                tool_use_id: call,
-            })?;
+        for command in plan.moves() {
+            self.send(&command)?;
         }
-        lock(&self.session.shared)
-            .output
-            .note_interrupt(Interruption::Message);
-        let request_id = self.next_request_id();
-        self.send(&Command::SendNow {
-            request_id,
-            message_id: &plan.message_id,
-        })
+        Ok(())
     }
 
-    /// Asks Claude Code to take the queued messages `ids`, oldest first, back for the box,
-    /// newest first, since the box puts each message it gets above its text.
+    /// Asks Claude Code to take the queued messages `ids` back for the box.
     fn withdraw(&mut self, ids: &[String], withdrawal: Withdrawal) -> Result<(), String> {
         lock(&self.session.shared).ask_back(ids, withdrawal);
-        for id in ids.iter().rev() {
+        for id in ids {
             self.send(&Command::Withdraw { message_id: id })?;
         }
         Ok(())
@@ -421,10 +436,7 @@ impl<'a> Conversation<'a> {
 
     /// Stops Claude's turn. An interrupt cancels a question that waits, and claudio keeps a
     /// cancelled question, so callers refuse every waiting question first.
-    fn interrupt(&mut self, interruption: Interruption) -> Result<(), String> {
-        lock(&self.session.shared)
-            .output
-            .note_interrupt(interruption);
+    fn interrupt(&mut self) -> Result<(), String> {
         let request_id = self.next_request_id();
         self.send(&Command::Interrupt { request_id })
     }
@@ -465,7 +477,8 @@ impl Ending<'_> {
     /// tasks end. Ctrl+C stops them. Claude Code fails what it asks once its input closed, so
     /// nothing it asks waits for an answer.
     ///
-    /// Undocumented: [`crate::contract::a_permission_after_the_input_closes_fails`]
+    /// Undocumented: [`crate::contract::a_background_task_outlasts_the_input`], for the exit,
+    /// and [`crate::contract::a_permission_after_the_input_closes_fails`], for what it asks
     pub fn run(mut self) -> Result<(), String> {
         loop {
             match self.session.next_input() {
@@ -478,6 +491,7 @@ impl Ending<'_> {
                     | Input::Incompatible(_)
                     | Input::HeldClear
                     | Input::MakeWay(_)
+                    | Input::SendNow(_)
                     | Input::TurnEnded,
                 )
                 | None => {}
@@ -498,9 +512,6 @@ impl Ending<'_> {
     ///
     /// Undocumented: [`crate::contract::sigint_stops_claude_code_after_its_input_closes`]
     fn interrupt(&self) -> Result<(), String> {
-        lock(&self.session.shared)
-            .output
-            .note_interrupt(Interruption::Stop);
         // SAFETY: kill only sends a signal. The id still names Claude Code's process: the system
         // keeps a child's id until its parent waits for it, and waiting needs exclusive access
         // to the child, which this borrow of it rules out

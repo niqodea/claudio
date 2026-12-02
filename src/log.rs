@@ -340,6 +340,7 @@ fn describe_input(input: &Input) -> Value {
         Input::Unsupported { subtype, .. } => json!({"input": "unsupported", "subtype": subtype}),
         Input::HeldClear => json!({"input": "held_clear"}),
         Input::MakeWay(_) => json!({"input": "make_way"}),
+        Input::SendNow(_) => json!({"input": "send_now"}),
         Input::TurnEnded => json!({"input": "turn_ended"}),
         Input::Closed => json!({"input": "closed"}),
         Input::Terminated => json!({"input": "terminated"}),

@@ -22,7 +22,8 @@ fn ctrl_q_pops_the_newest_queued_message_above_the_box() {
 }
 
 /// Ctrl+C stops the turn and takes back every queued message, in order, with the cursor on the
-/// first column in normal mode, where `x` deletes the first character.
+/// first column in normal mode, where `x` deletes the first character, and as one change, which
+/// one `u` takes out.
 #[test]
 fn ctrl_c_takes_every_queued_message_back_into_the_box() {
     let session = Session::start_with_two_queued();
@@ -30,6 +31,8 @@ fn ctrl_c_takes_every_queued_message_back_into_the_box() {
     session.wait_for_box(&["first", "second"], " N");
     session.type_text("x");
     session.wait_for_box(&["irst", "second"], " N");
+    session.type_text("uu");
+    session.wait_for_box(&[], " N");
 }
 
 /// Ctrl+L stops the turn too, at its second press, which takes every queued message back into

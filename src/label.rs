@@ -291,24 +291,24 @@ mod tests {
         let row = |pending: &str| {
             plain(&layout.row(
                 &Line::from("›› Code style"),
-                &progress("a s d f", "q w · ·", Some(key_state(pending, 'N'))),
+                &progress("a s d f", "q w - -", Some(key_state(pending, 'N'))),
             ))
         };
         assert_eq!(
             row(""),
-            "›› Code style                      a s d f │ q w · · │     N"
+            "›› Code style                      a s d f │ q w - - │     N"
         );
         assert_eq!(
             row("d"),
-            "›› Code style                      a s d f │ q w · · │ d   N"
+            "›› Code style                      a s d f │ q w - - │ d   N"
         );
         assert_eq!(
             row("d2"),
-            "›› Code style                      a s d f │ q w · · │ d2  N"
+            "›› Code style                      a s d f │ q w - - │ d2  N"
         );
         assert_eq!(
             row("100d"),
-            "›› Code style                      a s d f │ q w · · │ 00d N"
+            "›› Code style                      a s d f │ q w - - │ 00d N"
         );
     }
 
@@ -317,42 +317,42 @@ mod tests {
         let layout = QuestionLabel::new(columns(60), 20);
         let two = plain(&layout.row(
             &Line::from("›› Code style"),
-            &progress("a s · ·", "q w e ·", None),
+            &progress("a s - -", "q w e -", None),
         ));
-        let one = plain(&layout.row(&Line::from("›› Code style"), &progress("", "q w e ·", None)));
+        let one = plain(&layout.row(&Line::from("›› Code style"), &progress("", "q w e -", None)));
         let alone = plain(&layout.row(
             &Line::from("›› Code style"),
-            &progress("a s · ·", "q · · ·", None),
+            &progress("a s - -", "q - - -", None),
         ));
         assert_eq!(
             alone,
-            "›› Code style                      a s · · │ q · · · │      "
+            "›› Code style                      a s - - │ q - - - │      "
         );
         assert_eq!(
             two,
-            "›› Code style                      a s · · │ q w e · │      "
+            "›› Code style                      a s - - │ q w e - │      "
         );
         // The questions, missing, leave room at the outer edge, and no gap between parts
         assert_eq!(
             one,
-            "›› Code style                                q w e · │      "
+            "›› Code style                                q w e - │      "
         );
     }
 
     #[test]
     fn a_narrow_screen_gives_up_the_parts_from_the_left_whatever_the_label_says() {
-        let full = progress("a s · ·", "q w · ·", Some(key_state("", 'I')));
+        let full = progress("a s - -", "q w - -", Some(key_state("", 'I')));
         let row = |label: &str, count: usize| {
             plain(&QuestionLabel::new(columns(count), 20).row(&Line::from(label), &full))
         };
         let short = "›› Code style";
         assert_eq!(
             row(short, 46),
-            "›› Code style        a s · · │ q w · · │     I"
+            "›› Code style        a s - - │ q w - - │     I"
         );
         assert_eq!(
             row(short, 45),
-            "›› Code style             …   q w · · │     I"
+            "›› Code style             …   q w - - │     I"
         );
         assert_eq!(row(short, 39), "›› Code style                 … │     I");
         assert_eq!(row(short, 22), "›› Code style        …");
@@ -368,7 +368,7 @@ mod tests {
     #[test]
     fn a_part_given_up_with_nothing_to_show_leaves_no_sign() {
         let layout = QuestionLabel::new(columns(44), 20);
-        let row = plain(&layout.row(&Line::from("›› Code style"), &progress("", "q · · ·", None)));
+        let row = plain(&layout.row(&Line::from("›› Code style"), &progress("", "q - - -", None)));
         assert!(!row.contains('…'), "{row}");
     }
 

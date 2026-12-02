@@ -91,6 +91,11 @@ use crate::text::{Line, Row, Span};
 pub const PART: &str = " · ";
 /// Between the groups of the label row, which hold indicators of one kind each.
 pub const GROUP: &str = " │ ";
+/// In the place of what has nothing in it, like a count of none or a slot with no item. `PART`
+/// joins the parts of a line, so this mark is `-`, one meaning for each mark.
+/// Ref: <https://www.nngroup.com/articles/consistency-and-standards/>: "Users should not have to
+/// wonder whether different words, situations, or actions mean the same thing"
+pub const EMPTY: char = '-';
 
 /// The rule on each side of a boundary, of a fixed length.
 const RULE: &str = "───";

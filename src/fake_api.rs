@@ -105,17 +105,18 @@ fn answer(stream: &TcpStream, classifier_delay: Duration, errors: &Sender<String
         let (blocks, stop_reason) = reply(&request, classifier_delay)?;
         let message = message(&blocks, stop_reason);
         if request["stream"] == true {
-            let response = streamed(&message, &blocks);
-            if is_slow(&blocks) {
-                let (start, end) = response
-                    .split_once("event: content_block_stop")
-                    .expect("a streamed reply ends its blocks");
-                write(stream, start)?;
-                thread::sleep(SLOW_REPLY_PAUSE);
-                write(stream, &format!("event: content_block_stop{end}"))
-            } else {
-                write(stream, &response)
+            write(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n",
+            )?;
+            for event in stream_events(&message, &blocks) {
+                if event["type"] == "content_block_stop" && is_slow(&blocks) {
+                    thread::sleep(SLOW_REPLY_PAUSE);
+                }
+                let name = event["type"].as_str().unwrap_or_default();
+                write(stream, &format!("event: {name}\ndata: {event}\n\n"))?;
             }
+            Ok(())
         } else {
             let body = message.to_string();
             write(
@@ -266,14 +267,14 @@ fn message(blocks: &[Value], stop_reason: &str) -> Value {
     })
 }
 
-/// The HTTP response that streams `message`, whose content blocks are `blocks`. Closing the
-/// connection ends the response.
-fn streamed(message: &Value, blocks: &[Value]) -> String {
+/// The events that stream `message`, whose content blocks are `blocks`. Closing the connection
+/// ends the response.
+fn stream_events(message: &Value, blocks: &[Value]) -> Vec<Value> {
     let mut empty = message.clone();
     empty["content"] = json!([]);
     empty["stop_reason"] = Value::Null;
     let blocks = (blocks.iter().enumerate()).flat_map(|(index, block)| block_events(index, block));
-    let events = [json!({"type": "message_start", "message": empty})]
+    [json!({"type": "message_start", "message": empty})]
         .into_iter()
         .chain(blocks)
         .chain([
@@ -283,17 +284,8 @@ fn streamed(message: &Value, blocks: &[Value]) -> String {
                 "usage": {"output_tokens": 1},
             }),
             json!({"type": "message_stop"}),
-        ]);
-    let events = events.map(|event| {
-        let name = event["type"].as_str().unwrap_or_default();
-        format!("event: {name}\ndata: {event}\n\n")
-    });
-    let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n";
-    [head.to_string()]
-        .into_iter()
-        .chain(events)
-        .collect::<Vec<_>>()
-        .concat()
+        ])
+        .collect()
 }
 
 /// The events that stream `block`, the content block at `index`: the block starts empty, and

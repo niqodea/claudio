@@ -85,9 +85,11 @@ fn main() {
         on_background: Vec::new(),
         on_stop: Vec::new(),
         asks_waiting: 0,
+        is_turn_aborted: false,
         held: None,
         slow: None,
         behind_call: Vec::new(),
+        behind_question: Vec::new(),
     };
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -118,16 +120,20 @@ struct Fake {
     on_stop: Vec<String>,
     /// How many requests of the turn that asks wait for their answers.
     asks_waiting: usize,
+    /// Whether a refusal of the turn that asks interrupted it.
+    is_turn_aborted: bool,
     /// The thread that sends the held command's end once its release file appears.
     held: Option<JoinHandle<()>>,
     /// The queue of the slow reply's turn, and the thread that ends it.
     slow: Option<(SlowQueue, JoinHandle<()>)>,
     /// The ids of the messages that wait behind a call in the foreground, until it moves.
     behind_call: Vec<String>,
+    /// The messages that wait for the answers of the turn that asks.
+    behind_question: Vec<Value>,
 }
 
-/// The ids of the messages that wait for the slow reply's turn to end, none once it ended.
-type SlowQueue = Arc<Mutex<Option<Vec<String>>>>;
+/// The messages that wait for the slow reply's turn to end, none once it ended.
+type SlowQueue = Arc<Mutex<Option<Vec<Value>>>>;
 
 impl Fake {
     /// Answers a control request, and returns whether the request ended the turn that waited
@@ -143,12 +149,24 @@ impl Fake {
                 respond(message, &plan_usage());
             }
             Some("cancel_async_message") => self.withdraw(message),
+            // Send now for a message that Claude already reads does nothing
+            Some("interrupt")
+                if message["request"]["send_now"] == true
+                    && !self.is_waiting(
+                        message["request"]["message_uuid"]
+                            .as_str()
+                            .unwrap_or_default(),
+                    ) => {}
+            Some("interrupt") if self.is_slow_reply_running() => {
+                self.stop_slow_reply();
+                return true;
+            }
             Some("interrupt") if !self.on_interrupt.is_empty() => {
                 let lines = std::mem::take(&mut self.on_interrupt);
                 for line in self.with_behind_call(lines) {
                     send(&line);
                 }
-                self.end_turn();
+                self.state("idle");
                 return true;
             }
             // A task that ended, or that never ran, stops all the same
@@ -159,11 +177,16 @@ impl Fake {
                 respond(message, &json!({}));
             }
             Some("background_tasks") if !self.on_background.is_empty() => {
+                respond(message, &json!({"backgrounded": true}));
                 let lines = std::mem::take(&mut self.on_background);
-                let lines = self.with_behind_call(lines);
-                self.send_task(&lines, 3);
+                for line in self.with_behind_call(lines) {
+                    send(&line);
+                }
+                self.state("idle");
                 return true;
             }
+            // The move of a command happens with the send now that follows
+            Some("background_tasks") => respond(message, &json!({"backgrounded": true})),
             _ => {}
         }
         false
@@ -173,16 +196,12 @@ impl Fake {
         if self.answer_request(message) {
             return;
         }
-        // The last answer to a turn's requests ends the turn
-        let answered = message["response"]["request_id"].as_str();
-        if answered.is_some_and(|id| id.starts_with(ASK_REQUEST_ID)) {
-            self.asks_waiting -= 1;
-            if self.asks_waiting == 0 {
-                send(&json!({"type": "result", "subtype": "success"}).to_string());
-                self.state("idle");
-            }
-        }
-        if message["type"] != "user" || self.queue(message) || self.wait_behind_call(message) {
+        self.note_answer(message);
+        if message["type"] != "user"
+            || self.queue(message)
+            || self.wait_behind_question(message)
+            || self.wait_behind_call(message)
+        {
             return;
         }
         let text = message["message"]["content"].as_str().unwrap_or_default();
@@ -205,6 +224,7 @@ impl Fake {
             "ask" => vec![ask(2)],
             "ask one" => vec![ask(1)],
             "ask guarded" => vec![ask_guarded()],
+            contract::REFUSED_CALL_MESSAGE => vec![ask_refused(message)],
             "ask all" => ask_all(),
             _ => Vec::new(),
         };
@@ -325,12 +345,93 @@ impl Fake {
             return false;
         };
         let mut queue = queue.lock().expect("the queue's lock");
-        let Some(ids) = queue.as_mut() else {
+        let Some(waiting) = queue.as_mut() else {
             return false;
         };
         let id = message["uuid"].as_str().unwrap_or_default();
         send(&contract::lifecycle(id, "queued"));
-        ids.push(id.to_string());
+        waiting.push(message.clone());
+        true
+    }
+
+    /// Whether the message `id` waits behind a call or for the slow reply's turn to end.
+    fn is_waiting(&self, id: &str) -> bool {
+        self.behind_call.iter().any(|waiting| waiting == id)
+            || self.slow.as_ref().is_some_and(|(queue, _)| {
+                (queue.lock().expect("the queue's lock").as_ref())
+                    .is_some_and(|waiting| waiting.iter().any(|message| message["uuid"] == id))
+            })
+    }
+
+    /// Whether the slow reply's turn runs.
+    fn is_slow_reply_running(&self) -> bool {
+        (self.slow.as_ref())
+            .is_some_and(|(queue, _)| queue.lock().expect("the queue's lock").is_some())
+    }
+
+    /// Stops the slow reply's turn, as [`contract::clear_after_interrupt`] tells, and answers
+    /// the messages that waited for its end.
+    fn stop_slow_reply(&mut self) {
+        let Some((queue, _)) = self.slow.take() else {
+            return;
+        };
+        let Some(waiting) = queue.lock().expect("the queue's lock").take() else {
+            return;
+        };
+        send(
+            &json!({"type": "result", "subtype": "error_during_execution", "terminal_reason": "aborted_streaming"})
+                .to_string(),
+        );
+        self.state("idle");
+        for message in &waiting {
+            self.answer(message);
+        }
+    }
+
+    /// Notes the answer `message` to a request of the turn that asks, if it is one. The last
+    /// answer ends the turn, as an abort when a refusal interrupted it, as Claude Code ends it.
+    fn note_answer(&mut self, message: &Value) {
+        let answered = message["response"]["request_id"].as_str();
+        if !answered.is_some_and(|id| id.starts_with(ASK_REQUEST_ID)) {
+            return;
+        }
+        let answer = &message["response"]["response"];
+        if answer["behavior"] == "deny" {
+            send(&refused_result(answer));
+        }
+        self.is_turn_aborted |= answer["behavior"] == "deny" && answer["interrupt"] == true;
+        self.asks_waiting -= 1;
+        if self.asks_waiting > 0 {
+            return;
+        }
+        let waiting = std::mem::take(&mut self.behind_question);
+        if std::mem::take(&mut self.is_turn_aborted) {
+            send(&json!({"type": "result", "subtype": "error_during_execution", "terminal_reason": "aborted_tools"}).to_string());
+            self.state("idle");
+            for message in &waiting {
+                self.answer(message);
+            }
+            return;
+        }
+        for message in &waiting {
+            let id = message["uuid"].as_str().unwrap_or_default();
+            send(&contract::lifecycle(id, "started"));
+        }
+        if !waiting.is_empty() {
+            send(&text_line("ok"));
+        }
+        self.end_turn();
+    }
+
+    /// Keeps the message waiting while a question waits, and gives whether it did. Claude reads
+    /// it once the question is answered, in the same turn, as Claude Code does.
+    fn wait_behind_question(&mut self, message: &Value) -> bool {
+        if self.asks_waiting == 0 {
+            return false;
+        }
+        let id = message["uuid"].as_str().unwrap_or_default();
+        send(&contract::lifecycle(id, "queued"));
+        self.behind_question.push(message.clone());
         true
     }
 
@@ -355,12 +456,12 @@ impl Fake {
             .unwrap_or_default();
         let withdrawn = self.slow.as_ref().is_some_and(|(queue, _)| {
             let mut queue = queue.lock().expect("the queue's lock");
-            let Some(ids) = queue.as_mut() else {
+            let Some(waiting) = queue.as_mut() else {
                 return false;
             };
-            let count = ids.len();
-            ids.retain(|queued| queued != id);
-            ids.len() < count
+            let count = waiting.len();
+            waiting.retain(|queued| queued["uuid"] != id);
+            waiting.len() < count
         });
         if withdrawn {
             send(&contract::lifecycle(id, "cancelled"));
@@ -374,17 +475,21 @@ impl Fake {
     /// thread, and the turn of the messages that waited meanwhile.
     fn send_slow_reply(&mut self) {
         send(&text_delta(0, contract::SLOW_REPLY).to_string());
-        let queue = Arc::new(Mutex::new(Some(Vec::<String>::new())));
+        let queue = Arc::new(Mutex::new(Some(Vec::<Value>::new())));
         let (thread_queue, sends_states) = (Arc::clone(&queue), self.sends_states);
         let thread = thread::spawn(move || {
             thread::sleep(Duration::from_secs(3));
+            // An interrupt took the queue and ended the turn
+            let Some(waiting) = thread_queue.lock().expect("the queue's lock").take() else {
+                return;
+            };
             send(&text_line(contract::SLOW_REPLY));
-            let ids = (thread_queue.lock().expect("the queue's lock").take()).unwrap_or_default();
-            if ids.is_empty() {
+            if waiting.is_empty() {
                 return end_turn(sends_states);
             }
             send(&json!({"type": "result", "subtype": "success"}).to_string());
-            for id in &ids {
+            for message in &waiting {
+                let id = message["uuid"].as_str().unwrap_or_default();
                 send(&contract::lifecycle(id, "started"));
             }
             send(&text_line("ok"));
@@ -750,6 +855,43 @@ fn ask_guarded() -> Value {
         "decision_reason": "rm removes files",
         "default_to_no": true,
     })
+}
+
+/// The request of the check of refused calls, about the call of `message` that no rule allows,
+/// whose id comes of the message's, as each message gets a call of its own.
+fn ask_refused(message: &Value) -> Value {
+    let id = message["uuid"].as_str().unwrap_or_default();
+    json!({
+        "subtype": "can_use_tool",
+        "tool_name": "Bash",
+        "display_name": "Bash",
+        "tool_use_id": format!("fake-refused-{id}"),
+        "input": {"command": "touch refused", "description": "Run touch refused"},
+    })
+}
+
+/// The result of the call that the refusal `answer` refused, with the mark Claude Code gives
+/// it: `user-rejected` for a refusal that ends the turn, and the user as the source of the
+/// rejection for one with a reason.
+fn refused_result(answer: &Value) -> String {
+    let call = &answer["toolUseID"];
+    let meta = if answer["interrupt"] == true {
+        json!({"id": call, "non_execution_kind": "user-rejected"})
+    } else {
+        json!({"id": call, "non_execution_kind": "permission-rule", "permission_decision": {"decision": "reject", "source": "user_reject"}})
+    };
+    json!({
+        "type": "user",
+        "message": {"content": [{
+            "type": "tool_result",
+            "tool_use_id": call,
+            "content": answer["message"],
+            "is_error": true,
+        }]},
+        "parent_tool_use_id": null,
+        "tool_result_meta": [meta],
+    })
+    .to_string()
 }
 
 /// The requests of the message `ask all`: one of each kind, as Claude Code sends them.

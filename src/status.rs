@@ -24,7 +24,10 @@
 //!   for a sign-in until the user sets one up, so those are offers, which would bury the
 //!   servers the user knows of
 //!
-//! Each of these requests, Claude Code answers from what it holds, with no network traffic.
+//! Each of these requests, Claude Code answers from what it holds, with no request to the API.
+//! Ref: `SDKControlGetContextUsageRequest` in `sdk.d.ts`, whose summary makes no token-count
+//! calls
+//! Undocumented: [`crate::contract::the_status_requests_stay_local`]
 //! Ref: <https://www.nngroup.com/articles/gestalt-proximity/>, on grouping by space alone
 //! Ref: <https://data.europa.eu/apps/data-visualisation-guide/table-design-scannability>, on
 //! aligning text left and numbers right

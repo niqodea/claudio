@@ -208,9 +208,9 @@ The commands Tab completes are those Claude Code lists for the session: its own 
 A plugin's skill starts with its plugin's name, like `anthropic-skills:pdf`.
 The command line edits as the box does in insert mode, Esc closes it, and Enter runs it.
 
-The conversation shows the command as yours, like `›› /model sonnet`, and Claude Code's answer as its reply, like `Set model to Sonnet 5.5 for this session only`.
+Claude Code runs a command once Claude's turn ends, and the conversation shows the command as yours then, like `›› /model sonnet`, and Claude Code's answer as its reply, like `Set model to Sonnet 5.5 for this session only`.
 `/compact` has no answer, so the compaction shows instead, like `compacted from 19,812 to 6,578 tokens`.
-Claude Code runs a command once Claude's turn ends.
+`/clear` shows as the boundary of the new session, as Ctrl+L does.
 Claude Code hands a command it does not know to Claude, as a message.
 So Enter on a command needs a second press when the cache may be cold, as on a message.
 
@@ -337,6 +337,7 @@ When Claude Code drops a queued message before Claude reads it, the conversation
 ### Background tasks
 
 A message you send while Claude waits for a call moves the call to the background, where it goes on, and Claude reads your message at once. So does a message that waits in the queue when Claude starts a call.
+With background tasks turned off, as `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` does, the call stays, your message waits for it to end, and the conversation says why.
 
 A task in the background keeps its call's tag to the end.
 A background task's result says `◌ #00 Bash: running in background`, and a line says how it ended, like `✓ #00 Bash: completed`.

@@ -76,6 +76,11 @@ impl Context {
         self.counted = Some(tokens);
     }
 
+    /// Notes the tokens of the context that a compaction left, as Claude Code counts them.
+    pub fn note_compacted(&mut self, tokens: u64) {
+        self.tokens = tokens;
+    }
+
     /// The tokens of the context: a call's, and Claude Code's own count before the first call,
     /// none before either tells them.
     pub fn tokens(&self) -> Option<u64> {
@@ -185,6 +190,14 @@ mod tests {
         let now = Instant::now();
         assert_eq!(context.level(), Some(0));
         assert_eq!(context.held(now + HOUR), Held::Nothing);
+    }
+
+    #[test]
+    fn a_compaction_leaves_the_tokens_claude_code_tells() {
+        let mut context = Context::new();
+        context.note_call(&usage(19_812, None), Instant::now());
+        context.note_compacted(6_578);
+        assert_eq!(context.tokens(), Some(6_578));
     }
 
     #[test]

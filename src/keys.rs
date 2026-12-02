@@ -29,6 +29,8 @@ pub enum Phase {
 /// Claude Code also accepts a plain message while a question waits, though its interface
 /// never sends one: the message queues behind the question, and Claude reads it right after the
 /// answer, in the same turn. A message sent with send now cancels the question instead.
+///
+/// Undocumented: [`crate::contract::a_message_waits_behind_a_question`], for the plain message
 #[derive(Clone)]
 pub struct Writing {
     pub waiting: usize,
@@ -474,8 +476,7 @@ pub enum OnEnding {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sending {
     pub text: String,
-    /// The questions that wait, which Claude Code cancels for what the user sends, so the
-    /// session refuses them first.
+    /// The questions that wait, which the session refuses first, as [`Writing`] says.
     pub refused: usize,
     /// Whether the cache may be cold, so that the call pays for the whole context again.
     pub is_cold: bool,

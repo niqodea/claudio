@@ -56,7 +56,7 @@ use crate::vi::{Editor, Mode};
 use crate::wording::{EMPTY, GROUP, Hint, PART, claude_marks, parts, user_marks, with_hint};
 use crate::work::{Kind, Work};
 use crate::wrap;
-use crate::{Shared, Withdrawal, Withdrawn, lock};
+use crate::{Shared, Withdrawal, lock};
 
 /// The rows the conversation keeps at least, above the label row and the box.
 const MIN_CONVERSATION_ROWS: u16 = 1;
@@ -75,7 +75,10 @@ type ScreenRows<'a> = &'a dyn Fn(NonZeroUsize, usize) -> Vec<ScreenRow>;
 /// informed "within a reasonable amount of time"
 type Refresh<'a> = &'a dyn Fn() -> Result<(), String>;
 
-/// How often an open screen asks again. Claude Code answers from what it holds, locally.
+/// How often an open screen asks again. Claude Code answers from what it holds, with no
+/// request to the API.
+///
+/// Undocumented: [`crate::contract::the_status_requests_stay_local`]
 const ASK_EVERY: Duration = Duration::from_secs(1);
 
 // The terminal shows a frame between the two at once
@@ -413,11 +416,9 @@ impl InputLine {
     /// Puts the messages Claude Code took back out of its queue above the box's text, while the
     /// box holds a message, and tells whether it put any. A message comes back a few
     /// milliseconds after its key, sooner than the user types the next one, which would land
-    /// where the cursor was before the message came back. The messages a stop of the turn took
-    /// back go in as one text, so one undo takes them out, with the cursor at the start in
-    /// normal mode, which shows the user the box from its first line, as the turn they stopped
-    /// left it. They go above the popped ones, since a stop takes back every message still
-    /// queued, which is older than those popped before it.
+    /// where the cursor was before the message came back. After a stop of the turn, the cursor
+    /// goes to the start in normal mode, which shows the user the box from its first line, as
+    /// the turn they stopped left it.
     fn take_withdrawn(&mut self) -> bool {
         let withdrawn = {
             let mut shared = lock(&self.shared);
@@ -426,20 +427,13 @@ impl InputLine {
             }
             std::mem::take(&mut shared.withdrawn)
         };
-        let (stopped, popped): (Vec<Withdrawn>, Vec<Withdrawn>) =
-            (withdrawn.into_iter()).partition(|message| message.withdrawal == Withdrawal::Stop);
-        for message in &popped {
+        for message in &withdrawn {
             self.editor.put_above(&message.text);
+            if message.withdrawal == Withdrawal::Stop {
+                self.editor.go_to_start();
+            }
         }
-        if !stopped.is_empty() {
-            // The session asks Claude Code for them newest first, the order they come back in
-            let texts: Vec<&str> = (stopped.iter().rev())
-                .map(|message| message.text.as_str())
-                .collect();
-            self.editor.put_above(&texts.join("\n"));
-            self.editor.go_to_start();
-        }
-        !popped.is_empty() || !stopped.is_empty()
+        !withdrawn.is_empty()
     }
 
     /// Gives the box what Claude Code suggests the user sends next, which shows only while the

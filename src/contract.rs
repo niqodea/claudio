@@ -29,6 +29,7 @@ use crate::claude_code;
 use crate::fake_api::{self, FakeApi};
 use crate::limits;
 use crate::protocol::{self, Event, read_events};
+use crate::session::MakeWay;
 
 /// A check, which fails with what Claude Code did instead.
 pub struct Check {
@@ -100,7 +101,7 @@ impl Setup {
 }
 
 /// The checks, by setup.
-pub const CHECKS: [Check; 27] = [
+pub const CHECKS: [Check; 34] = [
     Check {
         name: "a slow permission check is told",
         setup: Setup::Hermetic(a_slow_permission_check_is_told),
@@ -122,8 +123,28 @@ pub const CHECKS: [Check; 27] = [
         setup: Setup::Hermetic(a_call_moved_by_its_id_makes_way_for_send_now),
     },
     Check {
+        name: "a late send now leaves the turn alone",
+        setup: Setup::Hermetic(a_late_send_now_leaves_the_turn_alone),
+    },
+    Check {
         name: "a queued message is told as Claude reads it",
         setup: Setup::Hermetic(a_queued_message_is_told_as_claude_reads_it),
+    },
+    Check {
+        name: "a refused call is marked as the user's",
+        setup: Setup::Hermetic(a_refused_call_is_marked_as_the_users),
+    },
+    Check {
+        name: "a message waits behind a question",
+        setup: Setup::Hermetic(a_message_waits_behind_a_question),
+    },
+    Check {
+        name: "a command is told as it runs",
+        setup: Setup::Hermetic(a_command_is_told_as_it_runs),
+    },
+    Check {
+        name: "the status requests stay local",
+        setup: Setup::Hermetic(the_status_requests_stay_local),
     },
     Check {
         name: "a queued message is withdrawn until Claude reads it",
@@ -148,6 +169,14 @@ pub const CHECKS: [Check; 27] = [
     Check {
         name: "a clear leaves a background task running",
         setup: Setup::Hermetic(a_clear_leaves_a_background_task_running),
+    },
+    Check {
+        name: "a clear outlasts an interrupt",
+        setup: Setup::Hermetic(a_clear_outlasts_an_interrupt),
+    },
+    Check {
+        name: "a background task outlasts the input",
+        setup: Setup::Hermetic(a_background_task_outlasts_the_input),
     },
     Check {
         name: "a stop of a task that ended succeeds",
@@ -408,8 +437,14 @@ pub fn initialize_response(account: &Value) -> String {
 /// calls.
 pub(crate) fn a_clear_resets_the_session(claude: &Live) -> Result<(), String> {
     let mut run = claude.start()?;
-    run.send(&protocol::Command::Run { command: "clear" })?;
-    run.send(&protocol::Command::Run { command: "clear" })?;
+    run.send(&protocol::Command::Run {
+        id: "claudio-check-clear-1",
+        command: "clear",
+    })?;
+    run.send(&protocol::Command::Run {
+        id: "claudio-check-clear-2",
+        command: "clear",
+    })?;
     run.close_input();
     let lines = run.read_to_end()?;
     let real = texts(&lines);
@@ -598,31 +633,31 @@ pub(crate) fn a_background_task_is_told_from_start_to_end(fake: &Hermetic) -> Re
         .map_err(|error| format!("a task that TaskStop stopped: {error}"))
 }
 
-/// Seen with Claude Code: a message sent with send now, while a command runs in the
-/// foreground, moves the command to the background. Its task started in the foreground, as for
-/// any command that runs for a while, then a `task_updated` says it moved, before the call's
-/// result. The task's end then comes as for any background task.
+/// Seen with Claude Code: while a command runs in the foreground, a move to the background by
+/// the command's id, then send now for a message, as claudio sends them, take the command to the
+/// background. Its task started in the foreground, as for any command that runs for a while,
+/// then a `task_updated` says it moved, before the call's result. The turn then ends as a
+/// success whose `terminal_reason` is `aborted_tools`, and Claude reads the message in a turn of
+/// its own. The task's end then comes as for any background task.
 pub(crate) fn a_call_moved_to_the_background_is_told(fake: &Hermetic) -> Result<(), String> {
     let lines = fake.run(|run| {
         run.send_message(MOVED_CALL_MESSAGE)?;
-        let mut lines = run.read_until(is_tool_use)?;
-        run.send(&protocol::Command::Message {
-            id: MOVE_MESSAGE_ID,
-            text: REPLY_OK_MESSAGE,
-        })?;
-        run.send(&protocol::Command::SendNow {
-            request_id: "claudio-check-send-now".to_string(),
-            message_id: MOVE_MESSAGE_ID,
-        })?;
+        let mut lines = run.read_until(|line| line["subtype"] == "task_started")?;
+        let call = lines
+            .iter()
+            .find(|line| line["subtype"] == "task_started")
+            .map_or("", |line| line["tool_use_id"].as_str().unwrap_or(""))
+            .to_string();
+        lines.extend(make_way(run, &call)?);
         lines.extend(run.read_until(is_no_background_task)?);
         Ok(lines)
     })?;
     compare(MOVE_KINDS, &lines, &moved_call())
 }
 
-/// Seen with Claude Code: a move to the background by a call's id, sent after a message and
-/// right before its send now, ends before Claude Code reads the send now, which then finds nothing
-/// that runs in the foreground, and spares the subagent the call started. Claude Code alone
+/// Seen with Claude Code: a move to the background by a call's id, sent after a message, then
+/// send now once Claude Code accepted the move, as claudio sends them, spare the subagent the
+/// call started, as send now finds nothing that runs in the foreground. Claude Code alone
 /// stops the turn for a subagent that runs in the foreground, and the subagent with it. The
 /// move leaves the subagent's own command in the foreground, where the subagent waits for it.
 pub(crate) fn a_call_moved_by_its_id_makes_way_for_send_now(fake: &Hermetic) -> Result<(), String> {
@@ -635,22 +670,37 @@ pub(crate) fn a_call_moved_by_its_id_makes_way_for_send_now(fake: &Hermetic) -> 
             .iter()
             .find(|line| line["subtype"] == "task_started")
             .map_or("", |line| line["tool_use_id"].as_str().unwrap_or(""));
-        run.send(&protocol::Command::Message {
-            id: MOVE_MESSAGE_ID,
-            text: REPLY_OK_MESSAGE,
-        })?;
-        run.send(&protocol::Command::Background {
-            request_id: "claudio-check-background".to_string(),
-            tool_use_id: agent_call,
-        })?;
-        run.send(&protocol::Command::SendNow {
-            request_id: "claudio-check-send-now".to_string(),
-            message_id: MOVE_MESSAGE_ID,
-        })?;
+        let agent_call = agent_call.to_string();
+        lines.extend(make_way(run, &agent_call)?);
         lines.extend(run.read_until(is_no_background_task)?);
         Ok(lines)
     })?;
     compare(MOVE_KINDS, &lines, &moved_subagent())
+}
+
+/// Sends the message `MOVE_MESSAGE_ID` while `call` runs in the foreground, and makes way for
+/// it as claudio does: the move of `call`, then, once Claude Code accepted it, send now. Gives
+/// what Claude Code wrote until it answered the move.
+fn make_way(run: &mut Run, call: &str) -> Result<Vec<Value>, String> {
+    run.send(&protocol::Command::Message {
+        id: MOVE_MESSAGE_ID,
+        text: REPLY_OK_MESSAGE,
+    })?;
+    let plan = MakeWay {
+        calls: vec![call.to_string()],
+    };
+    for command in plan.moves() {
+        run.send(&command)?;
+    }
+    let lines = run.read_until(|line| {
+        let events = read_events(&line.to_string()).unwrap_or_default();
+        matches!(events.as_slice(), [Event::Moved { refusal: None, .. }])
+    })?;
+    run.send(&protocol::Command::SendNow {
+        request_id: "claudio-check-send-now".to_string(),
+        message_id: MOVE_MESSAGE_ID,
+    })?;
+    Ok(lines)
 }
 
 /// Seen with Claude Code: a message sent while Claude works, without send now, waits in Claude
@@ -745,6 +795,222 @@ pub fn lifecycle(id: &str, state: &str) -> String {
 
 fn command_lifecycle(id: &str, state: &str) -> Value {
     json!({"type": "command_lifecycle", "command_uuid": id, "state": state})
+}
+
+/// The message of the check of refused calls, whose call no rule allows.
+pub const REFUSED_CALL_MESSAGE: &str = "Run touch refused with Bash";
+
+/// Seen with Claude Code: the result of a call the user refused carries its mark in
+/// `tool_result_meta`: `non_execution_kind` is `user-rejected` for a refusal that ends the turn,
+/// which then ends as an abort, and `permission_decision` has the source `user_reject` for a
+/// refusal with a reason, whose turn goes on.
+pub(crate) fn a_refused_call_is_marked_as_the_users(fake: &Hermetic) -> Result<(), String> {
+    let lines = fake.run_asking(|run| {
+        let mut lines = Vec::new();
+        let refusals = [
+            ("claudio-check-refused", protocol::Answer::Deny),
+            (
+                "claudio-check-explained",
+                protocol::Answer::Explain {
+                    reason: "not now".to_string(),
+                },
+            ),
+        ];
+        // Claude Code takes a message of an id it already holds as the same message
+        for (id, refusal) in refusals {
+            run.send(&protocol::Command::Message {
+                id,
+                text: REFUSED_CALL_MESSAGE,
+            })?;
+            let asked = run.read_until(|line| line["type"] == "control_request")?;
+            let request = asked.last().map_or_default(Value::to_string);
+            let Some(Event::Ask(ask)) = protocol::read_events(&request)?.pop() else {
+                return Err(format!("Claude Code asked no question: {request}"));
+            };
+            lines.extend(asked);
+            run.send(&protocol::Command::Answer(&ask, refusal))?;
+            lines.extend(run.read_until(is_turn_end)?);
+        }
+        Ok(lines)
+    })?;
+    compare(&["tool result", "turn end"], &lines, &refused_calls())
+}
+
+/// What Claude Code writes for a call refused without a reason, then for one refused with a
+/// reason, without the turns' other lines.
+#[must_use]
+pub fn refused_calls() -> Vec<String> {
+    let refused = |call: &str, meta: Value| {
+        let mut result = tool_result(call, "The user refused this tool use.");
+        result["message"]["content"][0]["is_error"] = json!(true);
+        result["tool_result_meta"] = json!([meta]);
+        result
+    };
+    let lines = [
+        refused(
+            "toolu_refused",
+            json!({"id": "toolu_refused", "non_execution_kind": "user-rejected"}),
+        ),
+        json!({"type": "result", "subtype": "error_during_execution", "terminal_reason": "aborted_tools"}),
+        refused(
+            "toolu_explained",
+            json!({"id": "toolu_explained", "non_execution_kind": "permission-rule", "permission_decision": {"decision": "reject", "source": "user_reject"}}),
+        ),
+        json!({"type": "result", "subtype": "success"}),
+    ];
+    lines.iter().map(Value::to_string).collect()
+}
+
+/// The id of the message that a check sends while a question waits.
+pub const QUESTION_QUEUED_MESSAGE_ID: &str = "claudio-check-behind-question";
+
+/// Seen with Claude Code: a message sent without send now while a question waits leaves the
+/// question waiting. The message waits in Claude Code's queue, and Claude reads it once the
+/// question is answered, after the call's result, in the same turn.
+pub(crate) fn a_message_waits_behind_a_question(fake: &Hermetic) -> Result<(), String> {
+    let lines = fake.run_asking(|run| {
+        run.send_message(REFUSED_CALL_MESSAGE)?;
+        let mut lines = run.read_until(|line| line["type"] == "control_request")?;
+        let request = lines.last().map_or_default(Value::to_string);
+        let Some(Event::Ask(ask)) = protocol::read_events(&request)?.pop() else {
+            return Err(format!("Claude Code asked no question: {request}"));
+        };
+        run.send(&protocol::Command::Message {
+            id: QUESTION_QUEUED_MESSAGE_ID,
+            text: REPLY_OK_MESSAGE,
+        })?;
+        let refusal = protocol::Answer::Explain {
+            reason: "not now".to_string(),
+        };
+        run.send(&protocol::Command::Answer(&ask, refusal))?;
+        lines.extend(run.read_until(is_turn_end)?);
+        Ok(lines)
+    })?;
+    compare(
+        &["message read", "tool result", "turn end"],
+        &lines,
+        &message_behind_question(),
+    )
+}
+
+/// What Claude Code writes for a message sent while a question waits, and the question's
+/// refusal with a reason, without the turn's other lines.
+#[must_use]
+pub fn message_behind_question() -> Vec<String> {
+    let mut result = tool_result("toolu_explained", "The user refused this tool use.");
+    result["message"]["content"][0]["is_error"] = json!(true);
+    result["tool_result_meta"] = json!([{"id": "toolu_explained", "non_execution_kind": "permission-rule", "permission_decision": {"decision": "reject", "source": "user_reject"}}]);
+    vec![
+        lifecycle(CHECK_MESSAGE_ID, "started"),
+        result.to_string(),
+        lifecycle(QUESTION_QUEUED_MESSAGE_ID, "started"),
+        json!({"type": "result", "subtype": "success"}).to_string(),
+    ]
+}
+
+/// The id of the `/clear` that a check sends.
+const CLEAR_ID: &str = "claudio-check-clear";
+/// The id of the command that the check of commands runs.
+pub const COMMAND_ID: &str = "claudio-check-command";
+
+/// Seen with Claude Code: send now for a message that Claude already reads leaves the turn that
+/// answers it alone: Claude writes its whole reply, and the turn ends as a success.
+pub(crate) fn a_late_send_now_leaves_the_turn_alone(fake: &Hermetic) -> Result<(), String> {
+    let lines = fake.run(|run| {
+        run.send_message(SLOW_REPLY_MESSAGE)?;
+        let mut lines = run
+            .read_until(|line| line["type"] == "command_lifecycle" && line["state"] == "started")?;
+        run.send(&protocol::Command::SendNow {
+            request_id: "claudio-check-send-now".to_string(),
+            message_id: CHECK_MESSAGE_ID,
+        })?;
+        lines.extend(run.read_until(is_turn_end)?);
+        Ok(lines)
+    })?;
+    compare(
+        &["message read", "text end", "turn end"],
+        &lines,
+        &late_send_now(),
+    )
+}
+
+/// What Claude Code writes for a slow reply, with a send now for its message as it starts.
+#[must_use]
+pub fn late_send_now() -> Vec<String> {
+    let reply = json!({
+        "type": "assistant",
+        "message": {"content": [{"type": "text", "text": SLOW_REPLY}]},
+        "parent_tool_use_id": null,
+    });
+    vec![
+        lifecycle(CHECK_MESSAGE_ID, "started"),
+        reply.to_string(),
+        json!({"type": "result", "subtype": "success"}).to_string(),
+    ]
+}
+
+/// Seen with Claude Code: a command sent with an id, like `/cost`, is told by the id in
+/// `command_lifecycle` as a message is, `started` as Claude Code runs it, before what it writes.
+pub(crate) fn a_command_is_told_as_it_runs(fake: &Hermetic) -> Result<(), String> {
+    let lines = fake.run(|run| {
+        run.send(&protocol::Command::Run {
+            id: COMMAND_ID,
+            command: "cost",
+        })?;
+        run.read_until(is_turn_end)
+    })?;
+    compare(&["message read", "turn end"], &lines, &command())
+}
+
+/// What Claude Code writes for `/cost`, without what the command writes.
+#[must_use]
+pub fn command() -> Vec<String> {
+    vec![
+        lifecycle(COMMAND_ID, "started"),
+        json!({"type": "result", "subtype": "success"}).to_string(),
+    ]
+}
+
+/// Seen with Claude Code: it answers the requests that claudio sends as a session starts, after
+/// each turn, and every second while a screen of its own is open, `get_settings`,
+/// `get_context_usage` with the summary and `mcp_status`, with no request to the API, before the
+/// first turn and after one. `sdk.d.ts` says only that the summary makes none of the token-count
+/// calls that the full answer makes.
+///
+/// The fake fails any request it gets, so the check sees each request to the API's address. A
+/// request to another host reaches the network unseen.
+pub(crate) fn the_status_requests_stay_local(fake: &Hermetic) -> Result<(), String> {
+    fake.run(|run| {
+        run.send(&protocol::Command::Initialize)?;
+        run.read_until(|line| line["type"] == "control_response")?;
+        ask_status(run)?;
+        run.send_message(REPLY_OK_MESSAGE)?;
+        run.read_until(is_turn_end)?;
+        ask_status(run)?;
+        Ok(Vec::new())
+    })?;
+    Ok(())
+}
+
+/// Sends each request of the status, and waits for its answer.
+fn ask_status(run: &mut Run) -> Result<(), String> {
+    for command in [
+        protocol::Command::GetSettings,
+        protocol::Command::GetEffort,
+        protocol::Command::GetContext,
+        protocol::Command::GetMcpStatus,
+    ] {
+        run.send(&command)?;
+        let lines = run.read_until(|line| line["type"] == "control_response")?;
+        let response = &lines[lines.len() - 1]["response"];
+        if response["subtype"] != "success" {
+            return Err(format!(
+                "Claude Code answered {} with {response}",
+                command.to_line().trim_end()
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The id of the message that starts a check's turn.
@@ -849,6 +1115,7 @@ pub fn moved_subagent() -> Vec<String> {
             &format!("Async agent launched successfully.\nagentId: {AGENT_TASK_ID}"),
         ),
         command_lifecycle(MOVE_MESSAGE_ID, "started"),
+        json!({"type": "result", "subtype": "success"}),
         task_notification(
             command,
             "completed",
@@ -867,6 +1134,8 @@ pub fn moved_subagent() -> Vec<String> {
             "output_file": format!("/tmp/claude-1000/tasks/{AGENT_TASK_ID}.output"),
         }),
         agent_tasks(Vec::new()),
+        json!({"type": "result", "subtype": "success"}),
+        json!({"type": "result", "subtype": "success"}),
     ];
     lines.iter().map(Value::to_string).collect()
 }
@@ -1094,7 +1363,11 @@ pub(crate) fn a_stopped_call_gets_its_result(fake: &Hermetic) -> Result<(), Stri
         lines.extend(run.read_until(|line| line["type"] == "result")?);
         Ok(lines)
     })?;
-    compare(&["tool use", "tool result"], &lines, &stopped_call())
+    compare(
+        &["tool use", "tool result", "turn end"],
+        &lines,
+        &stopped_call(),
+    )
 }
 
 /// Seen with Claude Code: as a task ends in the background, Claude Code tells its end
@@ -1107,7 +1380,10 @@ pub(crate) fn a_clear_follows_the_turn_on_the_last_tasks_end(
     let lines = fake.run(|run| {
         run.send_message(BACKGROUND_TASK_MESSAGE)?;
         run.read_until(is_no_background_task)?;
-        run.send(&protocol::Command::Run { command: "clear" })?;
+        run.send(&protocol::Command::Run {
+            id: CLEAR_ID,
+            command: "clear",
+        })?;
         run.read_until(|line| line["type"] == "conversation_reset")
     })?;
     compare(&["turn end", "reset"], &lines, &clear_after_task())
@@ -1124,6 +1400,67 @@ pub fn clear_after_task() -> Vec<String> {
         .collect()
 }
 
+/// Seen with Claude Code: a `/clear` sent while Claude writes waits in Claude Code's queue, an
+/// interrupt of the turn leaves it there, and Claude Code runs it after the turn's end.
+pub(crate) fn a_clear_outlasts_an_interrupt(fake: &Hermetic) -> Result<(), String> {
+    let lines = fake.run(|run| {
+        run.send_message(SLOW_REPLY_MESSAGE)?;
+        let mut lines = run.read_until(|line| {
+            line["type"] == "stream_event" && line["event"]["delta"]["type"] == "text_delta"
+        })?;
+        run.send(&protocol::Command::Run {
+            id: CLEAR_ID,
+            command: "clear",
+        })?;
+        run.send(&protocol::Command::Interrupt {
+            request_id: "claudio-check-interrupt".to_string(),
+        })?;
+        lines.extend(run.read_until(|line| line["type"] == "conversation_reset")?);
+        Ok(lines)
+    })?;
+    compare(
+        &["message read", "turn end", "reset"],
+        &lines,
+        &clear_after_interrupt(),
+    )
+}
+
+/// What Claude Code writes for a `/clear` sent while Claude writes, then an interrupt: the
+/// turn's end, which the interrupt stopped, then the clear.
+#[must_use]
+pub fn clear_after_interrupt() -> Vec<String> {
+    let stopped = json!({
+        "type": "result",
+        "subtype": "error_during_execution",
+        "terminal_reason": "aborted_streaming",
+    });
+    [
+        lifecycle(CHECK_MESSAGE_ID, "started"),
+        stopped.to_string(),
+        lifecycle(CLEAR_ID, "started"),
+    ]
+    .into_iter()
+    .chain(clear("first", "second"))
+    .collect()
+}
+
+/// Seen with Claude Code: once its input closes, Claude Code keeps running while a command runs
+/// in the background, tells the command's end, and exits after it.
+pub(crate) fn a_background_task_outlasts_the_input(fake: &Hermetic) -> Result<(), String> {
+    let lines = fake.run(|run| {
+        run.send_message(HELD_TASK_MESSAGE)?;
+        run.read_until(is_turn_end)?;
+        run.close_input();
+        thread::sleep(Duration::from_secs(2));
+        if run.child.try_wait().is_ok_and(|exit| exit.is_some()) {
+            return Err("Claude Code exited while a command ran in the background".to_string());
+        }
+        run.release()?;
+        run.read_until(is_no_background_task)
+    })?;
+    compare(&["task ended", "background"], &lines, &held_task().1)
+}
+
 /// Seen with Claude Code: a `/clear` leaves a command that runs in the background running, and
 /// the command's end comes in the session the clear started, where Claude answers it in a turn.
 ///
@@ -1133,7 +1470,10 @@ pub(crate) fn a_clear_leaves_a_background_task_running(fake: &Hermetic) -> Resul
     let lines = fake.run(|run| {
         run.send_message(HELD_TASK_MESSAGE)?;
         let mut lines = run.read_until(is_turn_end)?;
-        run.send(&protocol::Command::Run { command: "clear" })?;
+        run.send(&protocol::Command::Run {
+            id: CLEAR_ID,
+            command: "clear",
+        })?;
         lines.extend(run.read_until(is_turn_end)?);
         run.release()?;
         lines.extend(run.read_until(is_no_background_task)?);
@@ -1198,6 +1538,7 @@ const MOVE_KINDS: &[&str] = &[
     "background",
     "tool result",
     "task ended",
+    "turn end",
 ];
 
 /// The kinds of event that the checks of tasks compare.
@@ -1435,6 +1776,7 @@ pub fn moved_call() -> Vec<String> {
                  being written to: /tmp/claude-1000/tasks/{TASK_ID}.output"
             ),
         ),
+        json!({"type": "result", "subtype": "success", "terminal_reason": "aborted_tools"}),
         command_lifecycle(MOVE_MESSAGE_ID, "started"),
         task_notification(
             call,
@@ -1442,12 +1784,15 @@ pub fn moved_call() -> Vec<String> {
             &format!("Background command \"{description}\" completed (exit code 0)"),
         ),
         background_tasks(&[]),
+        json!({"type": "result", "subtype": "success"}),
+        json!({"type": "result", "subtype": "success"}),
     ];
     lines.iter().map(Value::to_string).collect()
 }
 
 /// What Claude Code writes for a call that an interrupt stops, without the
-/// turn's other lines. The call comes of the message, and its result of the interrupt.
+/// turn's other lines. The call comes of the message, and its result, marked as rejected by the
+/// user, and the turn's end, which an abort ended, of the interrupt.
 #[must_use]
 pub fn stopped_call() -> Vec<String> {
     let call = "toolu_stopped";
@@ -1458,6 +1803,7 @@ pub fn stopped_call() -> Vec<String> {
          and wait for the user to tell you how to proceed.",
     );
     result["message"]["content"][0]["is_error"] = json!(true);
+    result["tool_result_meta"] = json!([{"id": call, "non_execution_kind": "user-rejected"}]);
     let lines = [
         tool_use(
             call,
@@ -1465,6 +1811,7 @@ pub fn stopped_call() -> Vec<String> {
             &json!({"command": "sleep 5", "description": "Run sleep 5"}),
         ),
         result,
+        json!({"type": "result", "subtype": "error_during_execution", "terminal_reason": "aborted_tools"}),
     ];
     lines.iter().map(Value::to_string).collect()
 }
@@ -1683,7 +2030,7 @@ impl Hermetic<'_> {
         &self,
         act: impl FnOnce(&mut Run) -> Result<Vec<Value>, String>,
     ) -> Result<Vec<String>, String> {
-        self.run_with_classifier(Duration::ZERO, act)
+        self.run_on_fake_api(Duration::ZERO, "auto", act)
     }
 
     /// What Claude Code writes as `act` drives it, with the fake's classifier answering after 5
@@ -1692,16 +2039,26 @@ impl Hermetic<'_> {
         &self,
         act: impl FnOnce(&mut Run) -> Result<Vec<Value>, String>,
     ) -> Result<Vec<String>, String> {
-        self.run_with_classifier(Duration::from_secs(5), act)
+        self.run_on_fake_api(Duration::from_secs(5), "auto", act)
+    }
+
+    /// What Claude Code writes as `act` drives it, in the default permission mode, where it asks
+    /// claudio about a call that no rule allows.
+    fn run_asking(
+        &self,
+        act: impl FnOnce(&mut Run) -> Result<Vec<Value>, String>,
+    ) -> Result<Vec<String>, String> {
+        self.run_on_fake_api(Duration::ZERO, "default", act)
     }
 
     /// What Claude Code writes as `act` drives it, and then until it exits, its input closed,
     /// when it runs against [`crate::fake_api`], whose classifier answers after
-    /// `classifier_delay`. It runs in auto mode, with a config directory of its own, since the
-    /// user's settings can set the API's address and key.
-    fn run_with_classifier(
+    /// `classifier_delay`. It runs in `permission_mode`, with a config directory of its own,
+    /// since the user's settings can set the API's address and key.
+    fn run_on_fake_api(
         &self,
         classifier_delay: Duration,
+        permission_mode: &str,
         act: impl FnOnce(&mut Run) -> Result<Vec<Value>, String>,
     ) -> Result<Vec<String>, String> {
         let api = FakeApi::start(classifier_delay)?;
@@ -1710,7 +2067,7 @@ impl Hermetic<'_> {
         let config_path = config.path().to_string_lossy();
         let mut run = Run::start(
             self.program,
-            &["--model", MODEL, "--permission-mode", "auto"],
+            &["--model", MODEL, "--permission-mode", permission_mode],
             &[
                 ("ANTHROPIC_BASE_URL", &api.url),
                 ("ANTHROPIC_API_KEY", "claudio-check"),
@@ -1803,13 +2160,14 @@ fn summary(kinds: &[&str], events: &[Event]) -> Vec<String> {
                     ("reset", vec![previous_session], String::new())
                 }
                 Event::SessionId(session) => ("session", vec![session], String::new()),
-                Event::TurnEnd { failure } => ("turn end", vec![], format!("{failure:?}")),
+                Event::TurnEnd(end) => ("turn end", vec![], format!("{end:?}")),
                 Event::MessageRead(id) => ("message read", vec![id], String::new()),
                 Event::MessageWithdrawn(id) => ("message withdrawn", vec![id], String::new()),
                 Event::MessageKept(id) => ("message kept", vec![id], String::new()),
                 Event::ToolUse(tool_use) => ("tool use", vec![&tool_use.id], String::new()),
                 Event::ToolResult(result) => {
-                    ("tool result", vec![&result.tool_use_id], String::new())
+                    let mark = if result.is_rejected { "rejected" } else { "" };
+                    ("tool result", vec![&result.tool_use_id], mark.to_string())
                 }
                 Event::PermissionCheck {
                     tool_use_id,
@@ -1960,7 +2318,10 @@ impl Run {
 
     /// Sends a `/clear`, and returns what Claude Code writes until it exits, its input closed.
     fn clear_once(mut self) -> Result<Vec<String>, String> {
-        self.send(&protocol::Command::Run { command: "clear" })?;
+        self.send(&protocol::Command::Run {
+            id: CLEAR_ID,
+            command: "clear",
+        })?;
         self.close_input();
         let lines = self.read_to_end()?;
         Ok(texts(&lines))

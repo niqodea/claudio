@@ -19,7 +19,7 @@ use crate::keys::SessionKey;
 use crate::log::{self, Record};
 use crate::markdown::{Highlighter, code_span};
 use crate::protocol::{
-    Ask, AskKind, Level, Question, SettingsError, State, TaskStatus, ToolResult, ToolUse,
+    Ask, AskKind, Level, Question, SettingsError, State, TaskStatus, ToolResult, ToolUse, TurnEnd,
 };
 use crate::status::grouped;
 use crate::work::{Call, End, Resulted, Work};
@@ -86,14 +86,12 @@ pub struct Output {
     /// The kinds of what Claude Code sends that claudio knows nothing of, and said so once.
     unknown_kinds: HashSet<(&'static str, String)>,
     status: Status,
-    /// The tool uses whose result repeats what the screen already shows.
+    /// The calls of Claude's questions, whose result repeats the answers the screen shows.
     hidden_results: HashSet<String>,
     /// The columns a noisy line takes at most on screen.
     max_noisy_line_columns: NonZeroUsize,
     /// The columns a table of Claude's takes at most as a grid.
     max_table_columns: NonZeroUsize,
-    /// How the user stopped the turn that runs, if they did.
-    interruption: Option<Interruption>,
     highlighter: Highlighter,
     /// The lines of Claude Code's error output that wait for Claude to finish the text it
     /// writes.
@@ -120,16 +118,6 @@ pub enum Status {
         tool: String,
         call: String,
     },
-}
-
-/// How the user stopped a turn.
-#[derive(Clone, Copy)]
-pub enum Interruption {
-    /// With Ctrl+C, or by refusing a tool, which the turn's end then says.
-    Stop,
-    /// With a message, which says it already. The turn may instead move its work to the
-    /// background and end without being stopped.
-    Message,
 }
 
 /// Where the conversation stands, which decides what sets the next line apart.
@@ -184,7 +172,6 @@ impl Output {
             hidden_results: HashSet::new(),
             max_noisy_line_columns,
             max_table_columns,
-            interruption: None,
             highlighter: Highlighter::new(max_table_columns.get(), prose_wrap),
             waiting_stderr: Vec::new(),
             stderr_end: None,
@@ -275,8 +262,6 @@ impl Output {
         }
         self.position = Position::In(Section::Message);
         self.set_status(Status::Working);
-        // An interrupt sent as its turn ended had no turn left to stop
-        self.interruption = None;
     }
 
     /// Ends the session, as `end` ended it, with the id that resumes it, when it has one to
@@ -344,16 +329,6 @@ impl Output {
         if let Some(reason) = reason {
             self.show_answer("reason", reason);
         }
-    }
-
-    /// Notes that the user stopped the turn, whose end then says so in the user's terms.
-    pub fn note_interrupt(&mut self, interruption: Interruption) {
-        self.interruption = Some(interruption);
-    }
-
-    /// Hides the result of a tool the user refused, which repeats the refusal.
-    pub fn hide_result(&mut self, tool_use_id: &str) {
-        self.hidden_results.insert(tool_use_id.to_string());
     }
 
     pub fn note_state(&mut self, state: State) {
@@ -558,10 +533,9 @@ impl Output {
             }
             return;
         }
-        // A tool the interrupt stopped fails with Claude Code's message to Claude
-        if self.hidden_results.remove(&result.tool_use_id)
-            || (self.interruption.is_some() && result.is_error)
-        {
+        // A call the user refused or stopped fails with Claude Code's message to Claude, which
+        // repeats the refusal that the conversation shows, or the turn's end, `stopped`
+        if self.hidden_results.remove(&result.tool_use_id) || result.is_rejected {
             return;
         }
         self.begin(Section::Tools);
@@ -636,15 +610,12 @@ impl Output {
         }
     }
 
-    /// Shows how a turn ended, when it ended before its work was done. Claude Code ends a turn
-    /// the user stopped as one that failed, like any other, so the line says it in the user's
-    /// terms.
-    pub fn show_turn_end(&mut self, failure: Option<&str>) {
-        // A message makes the turn either stop or move its work to the background and end well
-        let line = match (failure, self.interruption.take()) {
-            (None, _) | (Some(_), Some(Interruption::Message)) => None,
-            (Some(_), Some(Interruption::Stop)) => Some("stopped".to_string()),
-            (Some(reason), None) => Some(part("turn ended", reason)),
+    /// Shows how a turn ended, when it ended before its work was done.
+    pub fn show_turn_end(&mut self, end: &TurnEnd) {
+        let line = match end {
+            TurnEnd::Done => None,
+            TurnEnd::Stopped => Some("stopped".to_string()),
+            TurnEnd::Failed(reason) => Some(part("turn ended", reason)),
         };
         if let Some(line) = line {
             self.show_notice(Notice::new(NoticeMark::Noted, line));
@@ -749,6 +720,13 @@ impl Output {
     pub fn show_dropped_message(&mut self, text: &str) {
         let notice = Notice::new(NoticeMark::Error, "Claude Code dropped your message");
         self.show_notice(notice.quoting(text));
+    }
+
+    /// Shows that Claude Code kept the calls in the foreground, for `reason`, so the message
+    /// waits for them to end.
+    pub fn show_unmoved(&mut self, reason: &str) {
+        let notice = Notice::new(NoticeMark::Error, "your message waits for the calls to end");
+        self.show_notice(notice.quoting(reason));
     }
 
     /// Shows the error of a request to the API, which Claude Code words.
@@ -1195,20 +1173,27 @@ mod tests {
     }
 
     #[test]
-    fn a_turn_a_message_stopped_ends_without_a_word() {
+    fn a_turn_ends_with_a_word_only_when_its_work_was_not_done() {
         let mut output = output_after_message();
-        output.show_message("Stop");
-        output.note_interrupt(Interruption::Message);
         output.take_lines();
-        output.show_turn_end(Some("error_during_execution"));
+        output.show_turn_end(&TurnEnd::Done);
         assert_eq!(output.take_lines(), Vec::<Line>::new());
+        output.show_turn_end(&TurnEnd::Stopped);
+        let stopped = Notice::new(NoticeMark::Noted, "stopped").lines();
+        assert!(output.take_lines().ends_with(&stopped));
+        output.show_turn_end(&TurnEnd::Failed("error_max_turns".to_string()));
+        let text: Vec<String> = output.take_lines().iter().map(Line::text).collect();
+        assert!(
+            text.iter()
+                .any(|line| line.contains("turn ended") && line.contains("error_max_turns"))
+        );
     }
 
     #[test]
     fn a_turn_claude_starts_by_itself_is_set_apart_from_the_turn_before() {
         let mut output = output_after_message();
         output.show_text("Hi.\n");
-        output.show_turn_end(None);
+        output.show_turn_end(&TurnEnd::Done);
         output.show_text("Done.\n");
         assert_eq!(
             output.take_lines(),
@@ -1254,14 +1239,13 @@ mod tests {
     }
 
     #[test]
-    fn a_reply_keeps_its_mark_when_the_turn_its_message_stopped_ends_first() {
+    fn a_reply_keeps_its_mark_when_an_older_turn_ends_after_its_message() {
         let mut output = output_after_message();
-        output.show_message("Stop");
-        output.note_interrupt(Interruption::Message);
+        output.show_message("Then this");
         output.take_lines();
-        output.show_turn_end(Some("error_during_execution"));
-        output.show_text("Stopped.\n");
-        assert_eq!(output.take_lines(), [reply_mark(), Line::from("Stopped.")]);
+        output.show_turn_end(&TurnEnd::Done);
+        output.show_text("This.\n");
+        assert_eq!(output.take_lines(), [reply_mark(), Line::from("This.")]);
     }
 
     /// Reads back what the output wrote to the full view, after the user's first message.
@@ -1461,8 +1445,22 @@ mod tests {
             tool_use_id: id.to_string(),
             text: Some(text.to_string()),
             is_error: false,
+            is_rejected: false,
             subagent: None,
         }
+    }
+
+    #[test]
+    fn the_result_of_a_call_the_user_stopped_hides() {
+        let mut output = output_after_message();
+        output.show_tool_use(&read_call("1", "a.txt"));
+        output.take_lines();
+        output.show_tool_result(&ToolResult {
+            is_error: true,
+            is_rejected: true,
+            ..result("1", "The user doesn't want to proceed with this tool use.")
+        });
+        assert_eq!(output.take_lines(), Vec::<Line>::new());
     }
 
     #[test]

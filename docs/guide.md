@@ -322,8 +322,8 @@ Only the subagents that Claude starts show, since Claude Code does not report th
 
 ### Queued messages
 
-A message you send while Claude thinks or writes waits in Claude Code's queue.
-The conversation shows it once Claude reads it: beside the next call's result, or after the turn ends.
+The conversation shows a message you send once Claude reads it, as Claude Code tells it: at once while Claude is idle.
+A message you send while Claude thinks or writes waits in Claude Code's queue, and Claude reads it beside the next call's result, or after the turn ends.
 While messages wait, the label row counts them, like `2 queued · Ctrl+Q pops`.
 
 Ctrl+Q takes the newest queued message back into the box, on the lines above your text, with the cursor after it in insert mode.
@@ -336,7 +336,7 @@ When Claude Code drops a queued message before Claude reads it, the conversation
 
 ### Background tasks
 
-A message you send while Claude waits for a call moves the call to the background, where it goes on, and Claude reads your message at once.
+A message you send while Claude waits for a call moves the call to the background, where it goes on, and Claude reads your message at once. So does a message that waits in the queue when Claude starts a call.
 
 A task in the background keeps its call's tag to the end.
 A background task's result says `◌ #00 Bash: running in background`, and a line says how it ended, like `✓ #00 Bash: completed`.

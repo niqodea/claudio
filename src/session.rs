@@ -18,9 +18,17 @@ use crate::log::{self, Record};
 use crate::picker::Draft;
 use crate::protocol::{Answer, Ask, AskKind, Command};
 use crate::questions::{Questions, Sent};
-use crate::render::{Interruption, Status};
+use crate::render::Interruption;
 use crate::termination::Termination;
-use crate::{Queued, Shared, Withdrawal, lock};
+use crate::{Shared, Withdrawal, lock};
+
+/// How to make way for a message that waits behind calls that run in the foreground: move the
+/// `calls` to the background, where they go on, and have Claude read the queue from the message
+/// `message_id` on, as Claude Code's own send-now key does.
+pub struct MakeWay {
+    pub calls: Vec<String>,
+    pub message_id: String,
+}
 
 /// What the main thread acts on: what Claude Code asks, or a signal that asks claudio to end.
 pub enum Input {
@@ -31,9 +39,8 @@ pub enum Input {
     },
     /// The clear that waited for the tasks in the background goes, since none is left.
     HeldClear,
-    /// A task started in the foreground while messages wait, and can move to the background so
-    /// Claude reads them at once.
-    MakeWay,
+    /// A message waits behind calls that run in the foreground, which the plan moves.
+    MakeWay(MakeWay),
     /// A turn ended, which can be a command, like `/effort` or `/clear`.
     TurnEnded,
     /// Claude Code ended.
@@ -127,15 +134,8 @@ impl<'a> Conversation<'a> {
                     self.send(&Command::Run { command: "clear" })?;
                     continue;
                 }
-                Some(Input::MakeWay) => {
-                    let (calls, oldest) = {
-                        let shared = lock(&self.session.shared);
-                        let oldest = shared.queue.first().map(|queued| queued.id.clone());
-                        (shared.work.foreground_calls(), oldest)
-                    };
-                    if let Some(oldest) = oldest {
-                        self.make_way(&calls, &oldest)?;
-                    }
+                Some(Input::MakeWay(plan)) => {
+                    self.make_way(&plan)?;
                     continue;
                 }
                 // Claude Code answers these from what it holds, without going to the network. A
@@ -362,51 +362,37 @@ impl<'a> Conversation<'a> {
         self.send(&Command::Answer(ask, answer))
     }
 
-    /// Sends the message, which Claude reads as soon as that loses nothing. While a task Claude
-    /// waits on runs in the foreground, the message shows at once, and the task makes way for
-    /// it. While Claude works otherwise, like writing, the message waits in Claude Code's queue,
-    /// since making way would cut off what Claude does: the conversation shows it once Claude
-    /// reads it, beside a tool's result or after the turn's end. Send now cancels a question
-    /// that waits, and claudio keeps a cancelled question, so callers refuse every waiting
-    /// question first.
+    /// Sends the message, which waits in Claude Code's queue until Claude reads it, at once
+    /// while Claude is idle, and the conversation shows it then, as Claude Code tells it. The
+    /// message joins claudio's queue under the lock that notes the tasks, for the reason
+    /// `Shared::plan_way` gives, and makes way when it waits behind calls that run in the
+    /// foreground.
     ///
     /// Undocumented: [`crate::contract::a_queued_message_is_told_as_claude_reads_it`]
     fn send_message(&mut self, text: &str) -> Result<(), String> {
         let id = Uuid::new_v4().to_string();
-        let mut shared = lock(&self.session.shared);
-        // Clear the suggestion before sending, so the box, now empty, never shows the old one
-        shared.suggestion = None;
-        let is_working = shared.output.status() != Status::Idle;
-        // Queued under the same lock as the tasks are noted, so a task that starts after it
-        // makes way for the message
-        let calls = shared.work.foreground_calls();
-        if is_working && calls.is_empty() {
-            shared.queue.push(Queued {
-                id: id.clone(),
-                text: text.to_string(),
-                withdrawal: None,
-            });
-            drop(shared);
-            return self.send(&Command::Message { id: &id, text });
-        }
-        shared.output.show_message(text);
-        drop(shared);
+        let plan = {
+            let mut shared = lock(&self.session.shared);
+            // Clear the suggestion before sending, so the box, now empty, never shows the old one
+            shared.suggestion = None;
+            shared.queue_message(&id, text);
+            shared.plan_way()
+        };
         self.send(&Command::Message { id: &id, text })?;
-        if is_working {
-            self.make_way(&calls, &id)?;
+        match plan {
+            Some(plan) => self.make_way(&plan),
+            None => Ok(()),
         }
-        Ok(())
     }
 
-    /// Moves each of `calls`, whose tasks run in the foreground, to the background, where they go
-    /// on, and has Claude Code make way for the message `id`, as its own send-now key does. With
-    /// no call to move, Claude Code would stop the turn, so nothing is sent. Claude Code alone
-    /// moves only some kinds of task, and stops the turn with the others, subagents among them.
-    fn make_way(&mut self, calls: &[String], id: &str) -> Result<(), String> {
-        if calls.is_empty() {
-            return Ok(());
-        }
-        for call in calls {
+    /// Makes way as `plan` says. Claude Code alone moves only some kinds of task, and stops the
+    /// turn with the others, subagents among them, so claudio moves each call by its id first.
+    /// Send now cancels a question that waits, and claudio keeps a cancelled question, so
+    /// callers refuse every waiting question first.
+    ///
+    /// Undocumented: [`crate::contract::a_call_moved_by_its_id_makes_way_for_send_now`]
+    fn make_way(&mut self, plan: &MakeWay) -> Result<(), String> {
+        for call in &plan.calls {
             let request_id = self.next_request_id();
             self.send(&Command::Background {
                 request_id,
@@ -419,7 +405,7 @@ impl<'a> Conversation<'a> {
         let request_id = self.next_request_id();
         self.send(&Command::SendNow {
             request_id,
-            message_id: id,
+            message_id: &plan.message_id,
         })
     }
 
@@ -491,7 +477,7 @@ impl Ending<'_> {
                     | Input::Unsupported { .. }
                     | Input::Incompatible(_)
                     | Input::HeldClear
-                    | Input::MakeWay
+                    | Input::MakeWay(_)
                     | Input::TurnEnded,
                 )
                 | None => {}

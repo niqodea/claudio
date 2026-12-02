@@ -61,12 +61,12 @@ use limits::{Limits, Source};
 use log::Record;
 use protocol::{Event, State, read_events, repeats_a_message};
 use render::Output;
-use session::{Conversation, Ending, Input};
+use session::{Conversation, Ending, Input, MakeWay};
 use terminal::QuietTerminal;
 use termination::Termination;
 use text::Wrap;
 use wording::SessionEnd;
-use work::{Place, Work};
+use work::Work;
 
 /// What the threads share, behind one lock, so that no lock waits on another.
 struct Shared {
@@ -196,6 +196,34 @@ impl Shared {
             self.suggestion = None;
         }
         self.output.note_state(state);
+    }
+
+    /// Puts the message `id`, which the user sent, in the queue, where it waits until Claude
+    /// reads it.
+    fn queue_message(&mut self, id: &str, text: &str) {
+        self.queue.push(Queued {
+            id: id.to_string(),
+            text: text.to_string(),
+            withdrawal: None,
+        });
+    }
+
+    /// How to make way for the queue, none while no message waits behind a call that runs in
+    /// the foreground, which can run for a long time. With no such call, Claude reads the queue
+    /// at the next tool result or the turn's end by itself, and send now would stop the turn. A
+    /// message that joins the queue and a task that starts each change one side of this, so
+    /// each checks it under the lock that notes the change, and the one that comes second sees
+    /// the first.
+    fn plan_way(&self) -> Option<MakeWay> {
+        let oldest = self
+            .queue
+            .iter()
+            .find(|queued| queued.withdrawal.is_none())?;
+        let calls = self.work.foreground_calls();
+        (!calls.is_empty()).then(|| MakeWay {
+            calls,
+            message_id: oldest.id.clone(),
+        })
     }
 
     /// Takes the message `id` out of the queue, and gives its text, when it waits there.
@@ -349,9 +377,8 @@ impl Shared {
                 description,
             } => {
                 (self.work).start_task(task_id, tool_use_id.as_deref(), kind, place, &description);
-                // The task can move to the background, so Claude reads the queue at once
-                if place == Place::Foreground && !self.queue.is_empty() {
-                    forward(Input::MakeWay);
+                if let Some(plan) = self.plan_way() {
+                    forward(Input::MakeWay(plan));
                 }
             }
             Event::TaskBackgrounded { task_id } => {
@@ -800,7 +827,7 @@ mod tests {
     use std::cell::RefCell;
 
     use super::*;
-    use crate::work::Kind;
+    use crate::work::{Kind, Place};
 
     fn shared() -> Shared {
         let full_view = tempfile::tempfile().expect("a file of the full view");
@@ -841,7 +868,7 @@ mod tests {
         let make_ways = RefCell::new(0);
         for event in events {
             shared.note(event, &|input| {
-                if matches!(input, Input::MakeWay) {
+                if matches!(input, Input::MakeWay(_)) {
                     *make_ways.borrow_mut() += 1;
                 }
             });
@@ -871,20 +898,31 @@ mod tests {
     }
 
     #[test]
-    fn a_task_in_the_foreground_makes_way_only_for_a_queue() {
+    fn a_task_in_the_foreground_makes_way_only_for_a_message_that_waits() {
         let started = || {
-            vec![Event::TaskStarted {
-                task_id: "t".to_string(),
-                tool_use_id: Some("c".to_string()),
-                kind: Kind::Command,
-                place: Place::Foreground,
-                description: "Run sleep 4".to_string(),
-            }]
+            vec![
+                Event::ToolUse(protocol::ToolUse {
+                    id: "c".to_string(),
+                    name: "Bash".to_string(),
+                    input: serde_json::Map::new(),
+                    subagent: None,
+                }),
+                Event::TaskStarted {
+                    task_id: "t".to_string(),
+                    tool_use_id: Some("c".to_string()),
+                    kind: Kind::Command,
+                    place: Place::Foreground,
+                    description: "Run sleep 4".to_string(),
+                },
+            ]
         };
         let mut shared = shared();
         assert_eq!(note_all(&mut shared, started()), 0);
         queue(&mut shared, "m", "hello");
         assert_eq!(note_all(&mut shared, started()), 1);
+        // A message the user asked back is on its way to the box
+        shared.ask_back(&["m".to_string()], Withdrawal::Pop);
+        assert_eq!(note_all(&mut shared, started()), 0);
     }
 
     #[test]

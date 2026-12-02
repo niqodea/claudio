@@ -6,6 +6,7 @@ mod common;
 use std::fs;
 use std::path::Path;
 
+use claudio::contract;
 use common::{Tmux, quote};
 
 /// Ctrl+Q takes back the newest message above the box's text, with the cursor after it in insert
@@ -33,6 +34,30 @@ fn ctrl_c_takes_every_queued_message_back_into_the_box() {
     session.wait_for_box(&["irst", "second"], " N");
     session.type_text("uu");
     session.wait_for_box(&[], " N");
+}
+
+/// A message sent while a command runs in the foreground moves the command to the background,
+/// and shows once Claude reads it, after the command's call.
+#[test]
+fn a_message_moves_a_command_in_the_foreground_and_shows_once_read() {
+    let session = Session::start();
+    session.send(contract::MOVED_CALL_MESSAGE);
+    session.tmux.wait_until("the command runs", || {
+        session.tmux.screen().contains("running Bash")
+    });
+    session.send("hi");
+    session
+        .tmux
+        .wait_until("the conversation shows the message after the call", || {
+            let screen = session.tmux.screen();
+            let rows: Vec<&str> = screen.lines().map(str::trim_end).collect();
+            let call = rows.iter().position(|row| row.contains("Run sleep 4"));
+            let message = rows.iter().position(|row| *row == "hi");
+            rows.iter().filter(|row| **row == "hi").count() == 1
+                && call
+                    .zip(message)
+                    .is_some_and(|(call, message)| call < message)
+        });
 }
 
 /// Ctrl+L stops the turn too, at its second press, which takes every queued message back into

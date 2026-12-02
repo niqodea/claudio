@@ -20,6 +20,8 @@ const CONTEXT_REQUEST_ID: &str = "context";
 pub(crate) const USAGE_REQUEST_ID: &str = "usage";
 const MCP_REQUEST_ID: &str = "mcp";
 const EFFORT_REQUEST_ID: &str = "effort";
+/// The start of the id of a withdrawal's request, which the withdrawn message's id ends.
+const WITHDRAW_REQUEST_PREFIX: &str = "withdraw-";
 
 /// Something Claude Code reported.
 pub enum Event {
@@ -102,6 +104,17 @@ pub enum Event {
         /// The limit over seven days.
         week: Option<Limit>,
     },
+    /// Claude read the message with this id, which claudio sent, alone or joined with others
+    /// that waited with it.
+    MessageRead(String),
+    /// Claude Code dropped the message with this id, which claudio sent, unless Claude read it
+    /// already.
+    MessageDropped(String),
+    /// Claude Code took the message with this id back out of its queue, as claudio asked.
+    MessageWithdrawn(String),
+    /// Claude Code kept the message with this id, which claudio asked to take back, since Claude
+    /// read it already.
+    MessageKept(String),
     /// The end of a turn, with the reason Claude Code gives when the turn ended before its work
     /// was done.
     TurnEnd {
@@ -395,6 +408,14 @@ pub enum Command<'a> {
         request_id: String,
         message_id: &'a str,
     },
+    /// Takes the message with this id back out of Claude Code's queue, which answers whether it
+    /// did: not once Claude read the message. The request's id carries the message's, so the
+    /// answer names the message.
+    ///
+    /// Undocumented: [`crate::contract::a_queued_message_is_withdrawn_until_claude_reads_it`]
+    Withdraw {
+        message_id: &'a str,
+    },
     /// Stops the task with this id, which runs in the background, which then ends as
     /// `stopped`, as `SDKControlStopTaskRequest` in `sdk.d.ts` types it:
     /// <https://unpkg.com/@anthropic-ai/claude-agent-sdk@0.3.325/sdk.d.ts>.
@@ -459,31 +480,7 @@ impl Command<'_> {
                 "message": {"role": "user", "content": format!("/{command}")},
                 "parent_tool_use_id": null,
             }),
-            Command::Answer(ask, answer) => {
-                let result = match answer {
-                    Answer::Allow { input } => json!({
-                        "behavior": "allow",
-                        "updatedInput": input,
-                        "toolUseID": ask.tool_use_id,
-                    }),
-                    Answer::Deny => json!({
-                        "behavior": "deny",
-                        "message": "The user refused this tool use.",
-                        "interrupt": true,
-                        "toolUseID": ask.tool_use_id,
-                    }),
-                    Answer::Explain { reason } => json!({
-                        "behavior": "deny",
-                        "message": format!("The user refused this tool use, and said: {reason}"),
-                        "interrupt": false,
-                        "toolUseID": ask.tool_use_id,
-                    }),
-                };
-                json!({
-                    "type": "control_response",
-                    "response": {"subtype": "success", "request_id": ask.request_id, "response": result},
-                })
-            }
+            Command::Answer(ask, answer) => answer_response(ask, answer),
             Command::Interrupt { request_id } => {
                 control_request(request_id, &json!({"subtype": "interrupt"}))
             }
@@ -500,6 +497,10 @@ impl Command<'_> {
             } => control_request(
                 request_id,
                 &json!({"subtype": "interrupt", "send_now": true, "message_uuid": message_id}),
+            ),
+            Command::Withdraw { message_id } => control_request(
+                &format!("{WITHDRAW_REQUEST_PREFIX}{message_id}"),
+                &json!({"subtype": "cancel_async_message", "message_uuid": message_id}),
             ),
             Command::StopTask {
                 request_id,
@@ -657,9 +658,17 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
         Message::System(system) => read_system(system, line),
         Message::KeepAlive => Skipped("a heartbeat has nothing to show"),
         Message::ToolProgress => Skipped("a tool's call and result tell enough of how long it ran"),
-        Message::CommandLifecycle => {
-            Skipped("the session's state tells when the turn of a message claudio sent runs")
-        }
+        Message::CommandLifecycle {
+            command_uuid,
+            state,
+        } => match state.as_str() {
+            "started" => Shown(vec![Event::MessageRead(command_uuid)]),
+            "cancelled" => Shown(vec![Event::MessageDropped(command_uuid)]),
+            "queued" | "completed" => {
+                Skipped("the session's state tells when Claude works on a message")
+            }
+            _ => Flagged(unknown(line, "message state", "/state")),
+        },
         Message::Unknown => Flagged(unknown(line, "message", "/type")),
     };
     Ok(class.into_events())
@@ -927,6 +936,33 @@ fn read_limits(info: RateLimitInfo) -> Event {
 }
 
 /// The events in the response to one of the requests sent before the first message.
+/// The response that gives Claude Code the user's `answer` to `ask`.
+fn answer_response(ask: &Ask, answer: &Answer) -> Value {
+    let result = match answer {
+        Answer::Allow { input } => json!({
+            "behavior": "allow",
+            "updatedInput": input,
+            "toolUseID": ask.tool_use_id,
+        }),
+        Answer::Deny => json!({
+            "behavior": "deny",
+            "message": "The user refused this tool use.",
+            "interrupt": true,
+            "toolUseID": ask.tool_use_id,
+        }),
+        Answer::Explain { reason } => json!({
+            "behavior": "deny",
+            "message": format!("The user refused this tool use, and said: {reason}"),
+            "interrupt": false,
+            "toolUseID": ask.tool_use_id,
+        }),
+    };
+    json!({
+        "type": "control_response",
+        "response": {"subtype": "success", "request_id": ask.request_id, "response": result},
+    })
+}
+
 /// A request of claudio's to Claude Code, `request`, whose reply carries `request_id` back.
 fn control_request(request_id: &str, request: &Value) -> Value {
     json!({"type": "control_request", "request_id": request_id, "request": request})
@@ -942,6 +978,9 @@ fn read_response(request_id: &str, response: Option<Value>) -> Result<Vec<Event>
                 .unwrap_or_else(|error| vec![Event::Incompatible(error)]))
         }
         MCP_REQUEST_ID => read_mcp_status(response),
+        _ if let Some(id) = request_id.strip_prefix(WITHDRAW_REQUEST_PREFIX) => {
+            read_withdrawal(id, response)
+        }
         // The other requests sent are interrupts, moves to the background and stops of tasks,
         // whose success needs no word, and asks for the plan's usage, whose answer can hold an old
         // share with nothing to tell so
@@ -1030,6 +1069,26 @@ fn read_mcp_status(response: Option<Value>) -> Result<Vec<Event>, String> {
     let status: McpStatus = serde_json::from_value(response.unwrap_or_default())
         .map_err(|error| format!("Unreadable MCP status from Claude Code: {error}"))?;
     Ok(vec![Event::McpServers(status.mcp_servers)])
+}
+
+/// Whether Claude Code took the message `id` back out of its queue, from the answer to the
+/// withdrawal, which names the message only when it did.
+///
+/// Undocumented: [`crate::contract::a_queued_message_is_withdrawn_until_claude_reads_it`]
+fn read_withdrawal(id: &str, response: Option<Value>) -> Result<Vec<Event>, String> {
+    let withdrawal: Withdrawal = serde_json::from_value(response.unwrap_or_default())
+        .map_err(|error| format!("Unreadable withdrawal from Claude Code: {error}"))?;
+    let id = id.to_string();
+    Ok(vec![if withdrawal.cancelled {
+        Event::MessageWithdrawn(id)
+    } else {
+        Event::MessageKept(id)
+    }])
+}
+
+#[derive(Deserialize)]
+struct Withdrawal {
+    cancelled: bool,
 }
 
 /// Claude Code's copy of its last fetch of the plan's usage, from `config`, the text of its
@@ -1171,7 +1230,12 @@ enum Message {
     /// How long a tool has run.
     ToolProgress,
     /// Where a message claudio sent is in Claude Code's queue.
-    CommandLifecycle,
+    ///
+    /// Undocumented: [`crate::contract::a_queued_message_is_told_as_claude_reads_it`]
+    CommandLifecycle {
+        command_uuid: String,
+        state: String,
+    },
     #[serde(other)]
     Unknown,
 }
@@ -1773,6 +1837,41 @@ struct QuestionsInput {
 mod tests {
     use super::*;
     use crate::contract;
+
+    #[test]
+    fn a_message_is_read_when_claude_starts_on_it_and_dropped_when_cancelled() {
+        let events: Vec<Event> = (contract::queued_messages().iter())
+            .flat_map(|line| read_events(line).expect("a readable line"))
+            .collect();
+        let read: Vec<&str> = (events.iter())
+            .filter_map(|event| match event {
+                Event::MessageRead(id) => Some(id.as_str()),
+                _ => None,
+            })
+            .collect();
+        let [first, second] = contract::QUEUED_MESSAGE_IDS;
+        assert_eq!(read, ["claudio-check", first, second]);
+        let cancelled =
+            json!({"type": "command_lifecycle", "command_uuid": "m", "state": "cancelled"});
+        assert!(matches!(
+            read_events(&cancelled.to_string()).expect("a readable line").as_slice(),
+            [Event::MessageDropped(id)] if id == "m"
+        ));
+    }
+
+    #[test]
+    fn a_withdrawal_names_the_message_whether_claude_code_took_it_back_or_kept_it() {
+        let events: Vec<Event> = (contract::withdrawn_messages().iter())
+            .flat_map(|line| read_events(line).expect("a readable line"))
+            .filter(|event| matches!(event, Event::MessageWithdrawn(_) | Event::MessageKept(_)))
+            .collect();
+        let [first, second] = contract::QUEUED_MESSAGE_IDS;
+        assert!(matches!(
+            events.as_slice(),
+            [Event::MessageWithdrawn(withdrawn), Event::MessageKept(kept)]
+                if withdrawn == second && kept == first
+        ));
+    }
 
     fn message_start(parent_tool_use_id: &Value) -> String {
         json!({

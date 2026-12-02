@@ -56,7 +56,7 @@ use crate::vi::{Editor, Mode};
 use crate::wording::{EMPTY, GROUP, Hint, PART, claude_marks, parts, user_marks, with_hint};
 use crate::work::{Kind, Work};
 use crate::wrap;
-use crate::{Shared, lock};
+use crate::{Shared, Withdrawal, lock};
 
 /// The rows the conversation keeps at least, above the label row and the box.
 const MIN_CONVERSATION_ROWS: u16 = 1;
@@ -388,7 +388,8 @@ impl InputLine {
             }
             self.print_output()?;
             self.drop_lost_confirmation();
-            if self.update_suggestion() || self.make_label() != self.label {
+            let took_withdrawn = self.take_withdrawn();
+            if self.update_suggestion() || took_withdrawn || self.make_label() != self.label {
                 self.draw()?;
             }
             if !self.poll_event()? {
@@ -407,6 +408,29 @@ impl InputLine {
             }
             self.draw()?;
         }
+    }
+
+    /// Puts the messages Claude Code took back out of its queue above the box's text, while the
+    /// box holds a message, and tells whether it put any. A message comes back a few
+    /// milliseconds after its key, sooner than the user types the next one, which would land
+    /// where the cursor was before the message came back. After Ctrl+C, the cursor goes to the
+    /// start in normal mode, which shows the user the box from its first line, as the turn they
+    /// stopped left it.
+    fn take_withdrawn(&mut self) -> bool {
+        let withdrawn = {
+            let mut shared = lock(&self.shared);
+            if !matches!(shared.phase, Phase::Writing(_)) {
+                return false;
+            }
+            std::mem::take(&mut shared.withdrawn)
+        };
+        for message in &withdrawn {
+            self.editor.put_above(&message.text);
+            if message.withdrawal == Withdrawal::Stop {
+                self.editor.go_to_start();
+            }
+        }
+        !withdrawn.is_empty()
     }
 
     /// Gives the box what Claude Code suggests the user sends next, which shows only while the
@@ -486,10 +510,15 @@ impl InputLine {
         Ok(())
     }
 
-    /// What `key` does, in the phase the label row shows. Any key other than an edit cancels
-    /// the half-typed vi command, and the warning of an empty answer.
+    /// What `key` does, in the phase the label row shows. Any key ends the note that Claude read
+    /// a message before Claude Code could take it back. Any key other than an edit cancels the
+    /// half-typed vi command, and the warning of an empty answer.
     fn begin_key(&mut self, key: &KeyEvent) -> Action {
-        let phase = lock(&self.shared).phase.clone();
+        let phase = {
+            let mut shared = lock(&self.shared);
+            shared.is_withdrawal_late = false;
+            shared.phase.clone()
+        };
         self.is_empty_warned = false;
         let action = keys::action(&phase, key, self.input());
         if action != Action::Edit {
@@ -506,8 +535,8 @@ impl InputLine {
         action: Action,
     ) -> Result<Option<Outcome<(), R::Effect>>, String> {
         let text = self.sent_text();
-        let background = self.background();
-        let effect = reading.effect(action, self.stakes(&text, &background));
+        let (background, queued) = (self.background(), lock(&self.shared).queued_ids());
+        let effect = reading.effect(action, self.stakes(&text, &background, &queued));
         self.pass(key, action, effect)
     }
 
@@ -578,7 +607,8 @@ impl InputLine {
                 | SessionKey::End
                 | SessionKey::Clear
                 | SessionKey::Down
-                | SessionKey::Up,
+                | SessionKey::Up
+                | SessionKey::Pop,
             )
             | Action::Send
             | Action::Run
@@ -631,14 +661,21 @@ impl InputLine {
         (self.command_line.as_ref()).map_or_else(|| self.text(), Editor::text)
     }
 
-    /// What the session holds that a press can lose, with `text` that Enter sends.
-    fn stakes<'a>(&self, text: &'a str, background: &'a [String]) -> keys::Stakes<'a> {
+    /// What the session holds that a press can lose, with `text` that Enter sends, the tasks in
+    /// the `background` and the `queued` messages.
+    fn stakes<'a>(
+        &self,
+        text: &'a str,
+        background: &'a [String],
+        queued: &'a [String],
+    ) -> keys::Stakes<'a> {
         let shared = lock(&self.shared);
         keys::Stakes {
             text,
             held: shared.context.held(Instant::now()),
             is_working: shared.output.status() != Status::Idle,
             background,
+            queued,
             is_clear_pending: shared.is_clear_pending(),
         }
     }
@@ -655,8 +692,8 @@ impl InputLine {
     fn drop_lost_confirmation(&mut self) {
         let phase = lock(&self.shared).phase.clone();
         let text = self.sent_text();
-        let background = self.background();
-        let stakes = self.stakes(&text, &background);
+        let (background, queued) = (self.background(), lock(&self.shared).queued_ids());
+        let stakes = self.stakes(&text, &background, &queued);
         self.gate.drop_lost(&phase, stakes);
     }
 
@@ -1430,14 +1467,20 @@ impl InputLine {
             self.gate.hint(),
             held,
             self.asking.clone(),
-            describe_work(&shared.output, &shared.work),
+            describe_work(&shared.output, &shared.work, shared.queued_ids().len()),
         );
-        Line::from(waits_on.marks())
+        let label = Line::from(waits_on.marks())
             .with_line(budgets)
             .with(Span::new(GROUP, SUBDUED_ON_BAR))
             .with_line(activity)
             .with(Span::new(GROUP, SUBDUED_ON_BAR))
-            .with(waits_on.span())
+            .with(waits_on.span());
+        // Until the user's next key, never for a set time, as docs/design.md tells
+        if shared.is_withdrawal_late {
+            label.with(Span::new(format!("{PART}already sent"), ATTENTION))
+        } else {
+            label
+        }
     }
 }
 
@@ -2251,9 +2294,11 @@ fn wait(shared: &Shared) -> Wait {
     )
 }
 
-/// What Claude does, none while it waits for the user, which names a call by `work`.
-fn describe_work(output: &Output, work: &Work) -> Option<String> {
-    match output.status() {
+/// What Claude does, none while it waits for the user, which names a call by `work`, then how
+/// many `queued` messages wait for Claude to read them, with the key that takes one back, only
+/// while some do, since none wait nearly always.
+fn describe_work(output: &Output, work: &Work, queued: usize) -> Option<String> {
+    let doing = match output.status() {
         Status::Idle => None,
         Status::Working => Some("working".to_string()),
         Status::Writing if output.has_waiting_stderr() => {
@@ -2264,12 +2309,38 @@ fn describe_work(output: &Output, work: &Work) -> Option<String> {
         Status::Checking { tool, call } => {
             Some(format!("checking {}", work.name_call(&tool, &call)))
         }
-    }
+    }?;
+    let pops = Hint::new(SessionKey::Pop.key(), "pops");
+    Some(if queued == 0 {
+        doing
+    } else {
+        parts(&[doing, format!("{queued} queued"), pops.to_string()])
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_queue_follows_what_claude_does_while_messages_wait() {
+        let full_view = tempfile::tempfile().expect("a file of the full view");
+        let config = Config::default();
+        let mut output = Output::new(
+            full_view,
+            config.max_noisy_line_columns,
+            config.max_table_columns,
+            crate::text::Wrap::Edge,
+        );
+        let work = Work::default();
+        assert_eq!(describe_work(&output, &work, 2), None);
+        output.show_message("hello");
+        assert_eq!(describe_work(&output, &work, 0).as_deref(), Some("working"));
+        assert_eq!(
+            describe_work(&output, &work, 2).as_deref(),
+            Some("working · 2 queued · Ctrl+Q pops")
+        );
+    }
 
     #[test]
     fn the_session_waits_on_the_users_action_then_their_answer_then_claude() {

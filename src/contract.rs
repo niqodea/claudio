@@ -100,7 +100,7 @@ impl Setup {
 }
 
 /// The checks, by setup.
-pub const CHECKS: [Check; 25] = [
+pub const CHECKS: [Check; 27] = [
     Check {
         name: "a slow permission check is told",
         setup: Setup::Hermetic(a_slow_permission_check_is_told),
@@ -120,6 +120,14 @@ pub const CHECKS: [Check; 25] = [
     Check {
         name: "a call moved by its id makes way for send now",
         setup: Setup::Hermetic(a_call_moved_by_its_id_makes_way_for_send_now),
+    },
+    Check {
+        name: "a queued message is told as Claude reads it",
+        setup: Setup::Hermetic(a_queued_message_is_told_as_claude_reads_it),
+    },
+    Check {
+        name: "a queued message is withdrawn until Claude reads it",
+        setup: Setup::Hermetic(a_queued_message_is_withdrawn_until_claude_reads_it),
     },
     Check {
         name: "a subagent is told from start to end",
@@ -643,6 +651,122 @@ pub(crate) fn a_call_moved_by_its_id_makes_way_for_send_now(fake: &Hermetic) -> 
         Ok(lines)
     })?;
     compare(TASK_KINDS, &lines, &moved_subagent())
+}
+
+/// Seen with Claude Code: a message sent while Claude works, without send now, waits in Claude
+/// Code's queue, and `command_lifecycle` says `started` once Claude reads it, before Claude's
+/// reply to it. Messages that wait together reach Claude joined in one, each with its own
+/// `started`. Sent while Claude writes the turn's last reply, they start a turn of their own,
+/// after that turn's end. Sent while Claude waits on a tool, they reach Claude beside the tool's
+/// result, in the same turn.
+pub(crate) fn a_queued_message_is_told_as_claude_reads_it(fake: &Hermetic) -> Result<(), String> {
+    let lines = fake.run(|run| {
+        run.send_message(SLOW_REPLY_MESSAGE)?;
+        let mut lines = run.read_until(|line| {
+            line["type"] == "stream_event" && line["event"]["delta"]["type"] == "text_delta"
+        })?;
+        for id in QUEUED_MESSAGE_IDS {
+            run.send(&protocol::Command::Message {
+                id,
+                text: REPLY_OK_MESSAGE,
+            })?;
+        }
+        lines.extend(run.read_until(is_turn_end)?);
+        lines.extend(run.read_until(is_turn_end)?);
+        Ok(lines)
+    })?;
+    compare(QUEUE_KINDS, &lines, &queued_messages())
+}
+
+/// Seen with Claude Code: `cancel_async_message` takes a message back out of the queue until
+/// Claude reads it. Claude Code then says `cancelled` in `command_lifecycle`, and answers
+/// `cancelled: true` with the message's id. Once Claude read the message, it answers
+/// `cancelled: false` with no id, and Claude goes on with the message.
+pub(crate) fn a_queued_message_is_withdrawn_until_claude_reads_it(
+    fake: &Hermetic,
+) -> Result<(), String> {
+    let [first, second] = QUEUED_MESSAGE_IDS;
+    let lines = fake.run(|run| {
+        run.send_message(SLOW_REPLY_MESSAGE)?;
+        let mut lines = run.read_until(|line| {
+            line["type"] == "stream_event" && line["event"]["delta"]["type"] == "text_delta"
+        })?;
+        for id in QUEUED_MESSAGE_IDS {
+            run.send(&protocol::Command::Message {
+                id,
+                text: REPLY_OK_MESSAGE,
+            })?;
+        }
+        run.send(&protocol::Command::Withdraw { message_id: second })?;
+        lines.extend(
+            run.read_until(|line| line["command_uuid"] == first && line["state"] == "started")?,
+        );
+        run.send(&protocol::Command::Withdraw { message_id: first })?;
+        lines.extend(run.read_until(|line| line["type"] == "control_response")?);
+        Ok(lines)
+    })?;
+    compare(WITHDRAWAL_KINDS, &lines, &withdrawn_messages())
+}
+
+const WITHDRAWAL_KINDS: &[&str] = &["message read", "message withdrawn", "message kept"];
+
+/// What Claude Code writes for two messages sent while Claude writes the turn's last reply, the
+/// second withdrawn at once and the first once Claude read it, without the turns' other lines.
+#[must_use]
+pub fn withdrawn_messages() -> Vec<String> {
+    let [first, second] = QUEUED_MESSAGE_IDS;
+    let response = |id: &str, response: Value| {
+        json!({"type": "control_response", "response": {"subtype": "success", "request_id": format!("withdraw-{id}"), "response": response}}).to_string()
+    };
+    vec![
+        lifecycle("claudio-check", "started"),
+        lifecycle(first, "queued"),
+        lifecycle(second, "queued"),
+        lifecycle(second, "cancelled"),
+        response(second, json!({"cancelled": true, "message_uuid": second})),
+        lifecycle(first, "started"),
+        response(first, json!({"cancelled": false})),
+    ]
+}
+
+/// The message of the check of queued messages, whose reply the fake holds for a while.
+pub const SLOW_REPLY_MESSAGE: &str = "Reply slowly";
+/// The ids of the messages the check of queued messages sends while Claude writes.
+pub const QUEUED_MESSAGE_IDS: [&str; 2] = ["claudio-check-queued-1", "claudio-check-queued-2"];
+const QUEUE_KINDS: &[&str] = &["message read", "text end", "turn end"];
+
+pub use crate::fake_api::SLOW_REPLY;
+
+/// The line that says the message `id` is in `state` of Claude Code's queue, like `started`.
+#[must_use]
+pub fn lifecycle(id: &str, state: &str) -> String {
+    json!({"type": "command_lifecycle", "command_uuid": id, "state": state}).to_string()
+}
+
+/// What Claude Code writes for two messages sent while Claude writes the turn's last reply,
+/// without the turns' other lines.
+#[must_use]
+pub fn queued_messages() -> Vec<String> {
+    let text = |text: &str| {
+        json!({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}, "parent_tool_use_id": null}).to_string()
+    };
+    let turn_end = json!({"type": "result", "subtype": "success"}).to_string();
+    let [first, second] = QUEUED_MESSAGE_IDS;
+    vec![
+        lifecycle("claudio-check", "queued"),
+        lifecycle("claudio-check", "started"),
+        lifecycle(first, "queued"),
+        lifecycle(second, "queued"),
+        text(SLOW_REPLY),
+        turn_end.clone(),
+        lifecycle("claudio-check", "completed"),
+        lifecycle(first, "started"),
+        lifecycle(second, "started"),
+        text("ok"),
+        turn_end,
+        lifecycle(first, "completed"),
+        lifecycle(second, "completed"),
+    ]
 }
 
 /// The message of the check of a subagent moved by its call's id, whose subagent runs a command
@@ -1654,6 +1778,9 @@ fn summary(kinds: &[&str], events: &[Event]) -> Vec<String> {
                 }
                 Event::SessionId(session) => ("session", vec![session], String::new()),
                 Event::TurnEnd { failure } => ("turn end", vec![], format!("{failure:?}")),
+                Event::MessageRead(id) => ("message read", vec![id], String::new()),
+                Event::MessageWithdrawn(id) => ("message withdrawn", vec![id], String::new()),
+                Event::MessageKept(id) => ("message kept", vec![id], String::new()),
                 Event::ToolUse(tool_use) => ("tool use", vec![&tool_use.id], String::new()),
                 Event::ToolResult(result) => {
                     ("tool result", vec![&result.tool_use_id], String::new())

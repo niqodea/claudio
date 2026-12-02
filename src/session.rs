@@ -3,6 +3,7 @@
 
 use std::io;
 use std::process::Child;
+use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError};
 use std::sync::{Arc, Mutex};
@@ -19,7 +20,7 @@ use crate::protocol::{Answer, Ask, AskKind, Command};
 use crate::questions::{Questions, Sent};
 use crate::render::{Interruption, Status};
 use crate::termination::Termination;
-use crate::{Shared, lock};
+use crate::{Queued, Shared, Withdrawal, lock};
 
 /// What the main thread acts on: what Claude Code asks, or a signal that asks claudio to end.
 pub enum Input {
@@ -30,6 +31,9 @@ pub enum Input {
     },
     /// The clear that waited for the tasks in the background goes, since none is left.
     HeldClear,
+    /// A task started in the foreground while messages wait, and can move to the background so
+    /// Claude reads them at once.
+    MakeWay,
     /// A turn ended, which can be a command, like `/effort` or `/clear`.
     TurnEnded,
     /// Claude Code ended.
@@ -123,6 +127,17 @@ impl<'a> Conversation<'a> {
                     self.send(&Command::Run { command: "clear" })?;
                     continue;
                 }
+                Some(Input::MakeWay) => {
+                    let (calls, oldest) = {
+                        let shared = lock(&self.session.shared);
+                        let oldest = shared.queue.first().map(|queued| queued.id.clone());
+                        (shared.work.foreground_calls(), oldest)
+                    };
+                    if let Some(oldest) = oldest {
+                        self.make_way(&calls, &oldest)?;
+                    }
+                    continue;
+                }
                 // Claude Code answers these from what it holds, without going to the network. A
                 // turn can be a command, like `/effort` or `/clear`, that changes what they tell
                 Some(Input::TurnEnded) => {
@@ -183,7 +198,13 @@ impl<'a> Conversation<'a> {
                 self.refuse_questions(questions)?;
                 self.run_command(&sending.text)?;
             }
-            OnMessage::Stop(stop) => self.stop_turn(*stop, questions)?,
+            // Taken back before the stop, since Claude Code reads what still waits once the turn
+            // stops
+            OnMessage::Stop { stop, queued } => {
+                self.withdraw(queued, Withdrawal::Stop)?;
+                self.stop_turn(*stop, questions)?;
+            }
+            OnMessage::Pop(id) => self.withdraw(slice::from_ref(id), Withdrawal::Pop)?,
             // Stopping is all a forced clear needs: a held clear goes once its tasks end, and a
             // sent one once the turn ends
             OnMessage::Kill { stop, tasks } | OnMessage::ForceClear { stop, tasks } => {
@@ -344,39 +365,73 @@ impl<'a> Conversation<'a> {
         self.send(&Command::Answer(ask, answer))
     }
 
-    /// Shows the message and sends it. While Claude works, every task Claude waits on moves to
-    /// the background, where it goes on, and Claude Code then makes way for the message, as for
-    /// one sent with its own send-now key. Claude Code alone moves only some kinds of task, and
-    /// stops the turn with the others, subagents among them. Send now cancels a question that
-    /// waits, and claudio keeps a cancelled question, so callers refuse every waiting question
-    /// first.
+    /// Sends the message, which Claude reads as soon as that loses nothing. While a task Claude
+    /// waits on runs in the foreground, the message shows at once, and the task makes way for
+    /// it. While Claude works otherwise, like writing, the message waits in Claude Code's queue,
+    /// since making way would cut off what Claude does: the conversation shows it once Claude
+    /// reads it, beside a tool's result or after the turn's end. Send now cancels a question
+    /// that waits, and claudio keeps a cancelled question, so callers refuse every waiting
+    /// question first.
+    ///
+    /// Undocumented: [`crate::contract::a_queued_message_is_told_as_claude_reads_it`]
     fn send_message(&mut self, text: &str) -> Result<(), String> {
-        let is_working = lock(&self.session.shared).output.status() != Status::Idle;
-        {
-            let mut shared = lock(&self.session.shared);
-            shared.output.show_message(text);
-            // Clear the suggestion before sending, so the box, now empty, never shows the old one
-            shared.suggestion = None;
-        }
         let id = Uuid::new_v4().to_string();
+        let mut shared = lock(&self.session.shared);
+        // Clear the suggestion before sending, so the box, now empty, never shows the old one
+        shared.suggestion = None;
+        let is_working = shared.output.status() != Status::Idle;
+        // Queued under the same lock as the tasks are noted, so a task that starts after it
+        // makes way for the message
+        let calls = shared.work.foreground_calls();
+        if is_working && calls.is_empty() {
+            shared.queue.push(Queued {
+                id: id.clone(),
+                text: text.to_string(),
+                withdrawal: None,
+            });
+            drop(shared);
+            return self.send(&Command::Message { id: &id, text });
+        }
+        shared.output.show_message(text);
+        drop(shared);
         self.send(&Command::Message { id: &id, text })?;
         if is_working {
-            let calls = lock(&self.session.shared).work.foreground_calls();
-            for call in &calls {
-                let request_id = self.next_request_id();
-                self.send(&Command::Background {
-                    request_id,
-                    tool_use_id: call,
-                })?;
-            }
-            lock(&self.session.shared)
-                .output
-                .note_interrupt(Interruption::Message);
+            self.make_way(&calls, &id)?;
+        }
+        Ok(())
+    }
+
+    /// Moves each of `calls`, whose tasks run in the foreground, to the background, where they go
+    /// on, and has Claude Code make way for the message `id`, as its own send-now key does. With
+    /// no call to move, Claude Code would stop the turn, so nothing is sent. Claude Code alone
+    /// moves only some kinds of task, and stops the turn with the others, subagents among them.
+    fn make_way(&mut self, calls: &[String], id: &str) -> Result<(), String> {
+        if calls.is_empty() {
+            return Ok(());
+        }
+        for call in calls {
             let request_id = self.next_request_id();
-            self.send(&Command::SendNow {
+            self.send(&Command::Background {
                 request_id,
-                message_id: &id,
+                tool_use_id: call,
             })?;
+        }
+        lock(&self.session.shared)
+            .output
+            .note_interrupt(Interruption::Message);
+        let request_id = self.next_request_id();
+        self.send(&Command::SendNow {
+            request_id,
+            message_id: id,
+        })
+    }
+
+    /// Asks Claude Code to take the queued messages `ids`, oldest first, back for the box,
+    /// newest first, since the box puts each message it gets above its text.
+    fn withdraw(&mut self, ids: &[String], withdrawal: Withdrawal) -> Result<(), String> {
+        lock(&self.session.shared).ask_back(ids, withdrawal);
+        for id in ids.iter().rev() {
+            self.send(&Command::Withdraw { message_id: id })?;
         }
         Ok(())
     }
@@ -439,6 +494,7 @@ impl Ending<'_> {
                     | Input::Unsupported { .. }
                     | Input::Incompatible(_)
                     | Input::HeldClear
+                    | Input::MakeWay
                     | Input::TurnEnded,
                 )
                 | None => {}

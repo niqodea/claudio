@@ -385,6 +385,38 @@ impl Editor {
         self.state = State::Insert(Session::default());
     }
 
+    /// Puts `text` on lines of its own above the text, as one undo step, with the cursor after
+    /// it in an insert session that no key began, to go on writing it. That is the one place no
+    /// key reaches at once in a text of several lines, where `gg` reaches its start. Vim's `gP`
+    /// leaves the cursor just after the text it puts too, and Claude Code puts the cursor at the
+    /// end of the queued messages it takes back.
+    /// Ref: <https://vimhelp.org/change.txt.html#gP>
+    pub fn put_above(&mut self, text: &str) {
+        self.keys.clear();
+        self.end_session();
+        self.begin_change();
+        let mut put: Vec<char> = text.chars().collect();
+        self.cursor = put.len();
+        if !self.text.is_empty() {
+            put.push('\n');
+        }
+        self.text.splice(0..0, put);
+        self.is_changing = false;
+        self.goal = None;
+        self.state = State::Insert(Session::default());
+    }
+
+    /// Goes to normal mode, with the cursor on the text's first column. Vim's `P` also leaves the
+    /// cursor on the first of the lines it puts above.
+    /// Ref: <https://vimhelp.org/change.txt.html#P>
+    pub fn go_to_start(&mut self) {
+        self.keys.clear();
+        self.end_session();
+        self.state = State::Normal;
+        self.cursor = 0;
+        self.goal = None;
+    }
+
     /// Inserts pasted text at the cursor, with its line breaks as `\n`.
     pub fn paste(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -2099,6 +2131,37 @@ mod tests {
         for (text, keys, expected) in cases {
             assert_eq!(shown(&after(text, keys)), expected, "{keys} on {text}");
         }
+    }
+
+    #[test]
+    fn a_put_goes_above_the_text_with_the_cursor_after_it_in_insert_mode() {
+        let mut editor = after("draft", "");
+        editor.put_above("newest");
+        assert_eq!(shown(&editor), "newest|\ndraft");
+        assert_eq!(editor.mode(), Mode::Insert);
+        editor.put_above("older\ntwo lines");
+        assert_eq!(shown(&editor), "older\ntwo lines|\nnewest\ndraft");
+        for event in events("!<Esc>u") {
+            editor.press(&event);
+        }
+        assert_eq!(editor.text(), "older\ntwo lines\nnewest\ndraft");
+        editor.press(&events("u")[0]);
+        assert_eq!(editor.text(), "newest\ndraft");
+    }
+
+    #[test]
+    fn a_put_into_an_empty_box_adds_no_line_break() {
+        let mut editor = Editor::new("");
+        editor.put_above("newest");
+        assert_eq!(shown(&editor), "newest|");
+    }
+
+    #[test]
+    fn going_to_the_start_leaves_insert_mode_on_the_first_column() {
+        let mut editor = Editor::new("  first\nsecond");
+        editor.go_to_start();
+        assert_eq!(shown(&editor), "|  first\nsecond");
+        assert_eq!(editor.mode(), Mode::Normal);
     }
 
     #[test]

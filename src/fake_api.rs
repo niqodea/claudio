@@ -105,7 +105,17 @@ fn answer(stream: &TcpStream, classifier_delay: Duration, errors: &Sender<String
         let (blocks, stop_reason) = reply(&request, classifier_delay)?;
         let message = message(&blocks, stop_reason);
         if request["stream"] == true {
-            write(stream, &streamed(&message, &blocks))
+            let response = streamed(&message, &blocks);
+            if is_slow(&blocks) {
+                let (start, end) = response
+                    .split_once("event: content_block_stop")
+                    .expect("a streamed reply ends its blocks");
+                write(stream, start)?;
+                thread::sleep(SLOW_REPLY_PAUSE);
+                write(stream, &format!("event: content_block_stop{end}"))
+            } else {
+                write(stream, &response)
+            }
         } else {
             let body = message.to_string();
             write(
@@ -194,12 +204,21 @@ fn reply(
         let call = json!({"type": "tool_use", "id": id, "name": "Bash", "input": input});
         return Ok((vec![call], "tool_use"));
     }
-    let says = |words: &str| texts.iter().any(|text| text.trim() == words);
+    // Claude Code joins messages that waited together into one, a line each
+    let says = |words: &str| {
+        (texts.iter()).any(|text| text.trim().lines().all(|line| line.trim() == words))
+    };
     if says("Narrate ok") {
         let narration =
             json!({"type": "thinking", "thinking": "ok\n\n", "signature": NARRATION_SIGNATURE});
         let text = json!({"type": "text", "text": "done"});
         return Ok((vec![narration, text], "end_turn"));
+    }
+    if says("Reply slowly") {
+        return Ok((
+            vec![json!({"type": "text", "text": SLOW_REPLY})],
+            "end_turn",
+        ));
     }
     let says_ok = says("Reply ok");
     // A message sent to a subagent comes inside a block that names its sender
@@ -215,7 +234,19 @@ fn reply(
     if says_ok || has_result || is_notification {
         return Ok((vec![json!({"type": "text", "text": "ok"})], "end_turn"));
     }
-    Err("Claude Code made a call that no rule of the fake covers".to_string())
+    Err(format!(
+        "Claude Code made a call that no rule of the fake covers, after {texts:?}"
+    ))
+}
+
+/// The text of the reply to `Reply slowly`, which the fake streams, then holds for
+/// `SLOW_REPLY_PAUSE` before it ends the reply, so a check can act while Claude writes.
+pub const SLOW_REPLY: &str = "slowly";
+const SLOW_REPLY_PAUSE: Duration = Duration::from_secs(3);
+
+/// Whether `blocks` are the reply to `Reply slowly`.
+fn is_slow(blocks: &[Value]) -> bool {
+    matches!(blocks, [block] if block["text"] == SLOW_REPLY)
 }
 
 /// The reply of `blocks`, with an id of its own, since Claude Code takes the blocks of replies

@@ -66,7 +66,7 @@ use terminal::QuietTerminal;
 use termination::Termination;
 use text::Wrap;
 use wording::SessionEnd;
-use work::Work;
+use work::{Place, Work};
 
 /// What the threads share, behind one lock, so that no lock waits on another.
 struct Shared {
@@ -92,6 +92,39 @@ struct Shared {
     /// predicts from the conversation as it stands, so it lasts until the conversation moves on:
     /// a message the user sends, a turn of Claude's, or a clear.
     suggestion: Option<String>,
+    /// The messages the user sent while Claude worked that Claude has not read yet, oldest
+    /// first. The conversation shows each once Claude reads it, where Claude reads it.
+    queue: Vec<Queued>,
+    /// The messages Claude Code took back out of its queue that the box has not taken yet, in
+    /// the order Claude Code took them back.
+    withdrawn: Vec<Withdrawn>,
+    /// Whether Claude read a message that the user asked back before Claude Code could take it
+    /// back, which the label row says until the user's next key.
+    is_withdrawal_late: bool,
+}
+
+/// A message that waits in Claude Code's queue, by the id claudio sent it with.
+struct Queued {
+    id: String,
+    text: String,
+    /// The key that asked Claude Code to take the message back, none while nobody did.
+    withdrawal: Option<Withdrawal>,
+}
+
+/// The key that asks Claude Code to take queued messages back into the box, which decides where
+/// the box puts the cursor once it gets them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Withdrawal {
+    /// Ctrl+Q, which takes the newest message back for the user to go on writing it.
+    Pop,
+    /// Ctrl+C, which stops Claude's turn and takes every queued message back.
+    Stop,
+}
+
+/// A message Claude Code took back out of its queue, for the box.
+pub struct Withdrawn {
+    pub text: String,
+    pub withdrawal: Withdrawal,
 }
 
 /// Where the clear the user asked for is, from the key to the new session. claudio keeps a model
@@ -146,6 +179,94 @@ impl Shared {
         releases
     }
 
+    /// Ends the session that `previous_session` names, which a clear replaced.
+    fn note_reset(&mut self, previous_session: &str) {
+        self.clear = Clear::None;
+        self.suggestion = None;
+        self.work.start_session();
+        let resume = self.resumable(Some(previous_session));
+        self.output.show_session_end(SessionEnd::Cleared, resume);
+        self.context.reset();
+    }
+
+    fn note_state(&mut self, state: State) {
+        // A turn Claude Code starts on its own, like for a background task's end, moves the
+        // conversation on too
+        if matches!(state, State::Running) {
+            self.suggestion = None;
+        }
+        self.output.note_state(state);
+    }
+
+    /// Takes the message `id` out of the queue, and gives its text, when it waits there.
+    fn take_queued(&mut self, id: &str) -> Option<String> {
+        let index = self.queue.iter().position(|queued| queued.id == id)?;
+        Some(self.queue.remove(index).text)
+    }
+
+    /// Shows the message `id` from the queue once Claude reads it, where Claude reads it.
+    fn note_read(&mut self, id: &str) {
+        if let Some(text) = self.take_queued(id) {
+            self.output.show_message(&text);
+        }
+    }
+
+    /// Says that Claude Code dropped the message `id` from the queue, before Claude read it. A
+    /// message the user asked back goes to the box instead, once Claude Code answers the request.
+    fn note_dropped(&mut self, id: &str) {
+        let is_asked_back =
+            (self.queue.iter()).any(|queued| queued.id == id && queued.withdrawal.is_some());
+        if is_asked_back {
+            return;
+        }
+        if let Some(text) = self.take_queued(id) {
+            self.output.show_dropped_message(&text);
+        }
+    }
+
+    /// Marks the messages `ids` as asked back by `withdrawal`.
+    fn ask_back(&mut self, ids: &[String], withdrawal: Withdrawal) {
+        for queued in &mut self.queue {
+            if ids.contains(&queued.id) {
+                queued.withdrawal = Some(withdrawal);
+            }
+        }
+    }
+
+    /// Gives the box the message `id`, which Claude Code took back out of its queue.
+    fn note_withdrawn(&mut self, id: &str) {
+        let Some(index) = self.queue.iter().position(|queued| queued.id == id) else {
+            return;
+        };
+        let queued = self.queue.remove(index);
+        if let Some(withdrawal) = queued.withdrawal {
+            self.withdrawn.push(Withdrawn {
+                text: queued.text,
+                withdrawal,
+            });
+        }
+    }
+
+    /// Notes that Claude Code kept the message `id`, which Claude read before the request to take
+    /// it back. The conversation showed the message already, as Claude read it, unless Claude
+    /// Code kept it waiting, where it stays.
+    fn note_kept(&mut self, id: &str) {
+        for queued in &mut self.queue {
+            if queued.id == id {
+                queued.withdrawal = None;
+            }
+        }
+        self.is_withdrawal_late = true;
+    }
+
+    /// The ids of the queued messages that nobody asked back yet, oldest first.
+    fn queued_ids(&self) -> Vec<String> {
+        (self.queue.iter())
+            .filter(|queued| queued.withdrawal.is_none())
+            .map(|queued| queued.id.clone())
+            .collect()
+    }
+
     /// Whether a clear the user asked for has not reached the new session yet.
     fn is_clear_pending(&self) -> bool {
         self.clear != Clear::None
@@ -182,6 +303,10 @@ impl Shared {
             Event::ToolResult(result) => {
                 self.output.show_tool_result(&mut self.work, &result);
             }
+            Event::MessageRead(id) => self.note_read(&id),
+            Event::MessageDropped(id) => self.note_dropped(&id),
+            Event::MessageWithdrawn(id) => self.note_withdrawn(&id),
+            Event::MessageKept(id) => self.note_kept(&id),
             Event::TurnEnd { failure } => {
                 self.output.show_turn_end(failure.as_deref());
                 forward(Input::TurnEnded);
@@ -199,22 +324,8 @@ impl Shared {
             Event::SessionId(id) => self.session_id = Some(id),
             Event::Version(version) => self.note_version(version),
             Event::Commands(commands) => self.note_commands(commands),
-            Event::Reset { previous_session } => {
-                self.clear = Clear::None;
-                self.suggestion = None;
-                self.work.start_session();
-                let resume = self.resumable(Some(&previous_session));
-                self.output.show_session_end(SessionEnd::Cleared, resume);
-                self.context.reset();
-            }
-            Event::State(state) => {
-                // A turn Claude Code starts on its own, like for a background task's end, moves
-                // the conversation on too
-                if matches!(state, State::Running) {
-                    self.suggestion = None;
-                }
-                self.output.note_state(state);
-            }
+            Event::Reset { previous_session } => self.note_reset(&previous_session),
+            Event::State(state) => self.note_state(state),
             Event::Suggestion(suggestion) => self.suggestion = Some(suggestion),
             Event::PermissionCheck {
                 tool_use_id,
@@ -236,7 +347,13 @@ impl Shared {
                 kind,
                 place,
                 description,
-            } => (self.work).start_task(task_id, tool_use_id.as_deref(), kind, place, &description),
+            } => {
+                (self.work).start_task(task_id, tool_use_id.as_deref(), kind, place, &description);
+                // The task can move to the background, so Claude reads the queue at once
+                if place == Place::Foreground && !self.queue.is_empty() {
+                    forward(Input::MakeWay);
+                }
+            }
             Event::TaskBackgrounded { task_id } => {
                 self.work.move_to_background(&task_id);
             }
@@ -359,6 +476,9 @@ fn run() -> Result<Exit, String> {
         work: Work::default(),
         clear: Clear::None,
         suggestion: None,
+        queue: Vec::new(),
+        withdrawn: Vec::new(),
+        is_withdrawal_late: false,
     }));
     let (input_sender, inputs) = mpsc::channel();
 
@@ -677,7 +797,143 @@ fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+
     use super::*;
+    use crate::work::Kind;
+
+    fn shared() -> Shared {
+        let full_view = tempfile::tempfile().expect("a file of the full view");
+        let config = Config::default();
+        Shared {
+            phase: Phase::Writing(Writing { waiting: 0 }),
+            output: Output::new(
+                full_view,
+                config.max_noisy_line_columns,
+                config.max_table_columns,
+                Wrap::Edge,
+            ),
+            context: Context::new(),
+            limits: Limits::new(),
+            session_id: None,
+            facts: status::Facts::default(),
+            claude_code_version: None,
+            commands: Vec::new(),
+            work: Work::default(),
+            clear: Clear::None,
+            suggestion: None,
+            queue: Vec::new(),
+            withdrawn: Vec::new(),
+            is_withdrawal_late: false,
+        }
+    }
+
+    fn queue(shared: &mut Shared, id: &str, text: &str) {
+        shared.queue.push(Queued {
+            id: id.to_string(),
+            text: text.to_string(),
+            withdrawal: None,
+        });
+    }
+
+    /// How many times `events` ask the main thread to make way for the queue.
+    fn note_all(shared: &mut Shared, events: Vec<Event>) -> usize {
+        let make_ways = RefCell::new(0);
+        for event in events {
+            shared.note(event, &|input| {
+                if matches!(input, Input::MakeWay) {
+                    *make_ways.borrow_mut() += 1;
+                }
+            });
+        }
+        make_ways.into_inner()
+    }
+
+    #[test]
+    fn a_queued_message_shows_where_claude_reads_it() {
+        let mut shared = shared();
+        let [first, second] = contract::QUEUED_MESSAGE_IDS;
+        queue(&mut shared, first, "first");
+        queue(&mut shared, second, "second");
+        let events = (contract::queued_messages().iter())
+            .flat_map(|line| read_events(line).expect("a readable line"))
+            .collect();
+        note_all(&mut shared, events);
+        assert!(shared.queue.is_empty());
+        let lines: Vec<String> = (shared.output.take_lines().iter())
+            .map(text::Line::text)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(
+            lines,
+            ["‹‹", "slowly", "››", "first", "››", "second", "‹‹", "ok"]
+        );
+    }
+
+    #[test]
+    fn a_task_in_the_foreground_makes_way_only_for_a_queue() {
+        let started = || {
+            vec![Event::TaskStarted {
+                task_id: "t".to_string(),
+                tool_use_id: Some("c".to_string()),
+                kind: Kind::Command,
+                place: Place::Foreground,
+                description: "Run sleep 4".to_string(),
+            }]
+        };
+        let mut shared = shared();
+        assert_eq!(note_all(&mut shared, started()), 0);
+        queue(&mut shared, "m", "hello");
+        assert_eq!(note_all(&mut shared, started()), 1);
+    }
+
+    #[test]
+    fn a_withdrawn_message_goes_to_the_box_and_a_read_one_to_the_conversation() {
+        let mut shared = shared();
+        let [first, second] = contract::QUEUED_MESSAGE_IDS;
+        queue(&mut shared, first, "first");
+        queue(&mut shared, second, "second");
+        shared.ask_back(&[second.to_string()], Withdrawal::Pop);
+        assert_eq!(shared.queued_ids(), [first]);
+        shared.ask_back(&[first.to_string()], Withdrawal::Pop);
+        let events = (contract::withdrawn_messages().iter())
+            .flat_map(|line| read_events(line).expect("a readable line"))
+            .collect();
+        note_all(&mut shared, events);
+        let withdrawn: Vec<(&str, Withdrawal)> = (shared.withdrawn.iter())
+            .map(|message| (message.text.as_str(), message.withdrawal))
+            .collect();
+        assert_eq!(withdrawn, [("second", Withdrawal::Pop)]);
+        assert!(shared.is_withdrawal_late);
+        assert!(shared.queue.is_empty());
+        let lines: Vec<String> = (shared.output.take_lines().iter())
+            .map(text::Line::text)
+            .filter(|line| !line.is_empty())
+            .collect();
+        assert_eq!(lines, ["››", "first"]);
+    }
+
+    #[test]
+    fn a_dropped_message_says_so_only_while_it_waits() {
+        let mut shared = shared();
+        queue(&mut shared, "m", "hello");
+        note_all(
+            &mut shared,
+            vec![Event::MessageDropped("other".to_string())],
+        );
+        assert_eq!(shared.output.take_lines(), Vec::new());
+        note_all(&mut shared, vec![Event::MessageDropped("m".to_string())]);
+        let lines: Vec<String> = (shared.output.take_lines().iter())
+            .map(text::Line::text)
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("Claude Code dropped your message"))
+        );
+        assert!(lines.iter().any(|line| line.contains("hello")));
+        assert!(shared.queue.is_empty());
+    }
 
     #[test]
     fn the_guide_shows_the_usage() {

@@ -40,3 +40,14 @@ Only a mark's row, like `››`, and the text a notice quotes depend on the lin
 
 The label row and the input box are below the conversation and are drawn again on every key, so they may use the terminal's width.
 The state of the input box, like vi's mode, may even show only through the cursor's shape, since only the person typing needs it.
+
+## Notices
+
+A notice on the label row stays until the user's next key, or until the state it tells of ends, never for a set time.
+A notice that goes after a set time can go before the user reads it, so the user misses what happened, and the user must not miss what claudio tells, like a key that did nothing.
+A notice that waits for the user also leaves the label row as it was once the user acts.
+
+- Ref: <https://www.nngroup.com/articles/indicators-validations-notifications/>, where a user missed an error that faded after 5 seconds, so a notice that goes by itself suits only what the user can miss
+- Ref: <https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html>, WCAG 2.2.1, on time limits the user cannot turn off, adjust or extend
+- Ref: <https://ux.redhat.com/patterns/alert/accessibility/>, which prefers a notice that stays until dismissed, and keeps critical information out of a notice that goes after a set time
+- Ref: <https://design.sis.gov.uk/components/toast/accessibility>, which never lets a notice with an action go after a set time

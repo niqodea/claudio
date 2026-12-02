@@ -935,7 +935,6 @@ fn read_limits(info: RateLimitInfo) -> Event {
     }
 }
 
-/// The events in the response to one of the requests sent before the first message.
 /// The response that gives Claude Code the user's `answer` to `ask`.
 fn answer_response(ask: &Ask, answer: &Answer) -> Value {
     let result = match answer {
@@ -968,6 +967,7 @@ fn control_request(request_id: &str, request: &Value) -> Value {
     json!({"type": "control_request", "request_id": request_id, "request": request})
 }
 
+/// The events in the response to claudio's request `request_id`.
 fn read_response(request_id: &str, response: Option<Value>) -> Result<Vec<Event>, String> {
     match request_id {
         INITIALIZE_REQUEST_ID => read_initialize(response),
@@ -1076,18 +1076,19 @@ fn read_mcp_status(response: Option<Value>) -> Result<Vec<Event>, String> {
 ///
 /// Undocumented: [`crate::contract::a_queued_message_is_withdrawn_until_claude_reads_it`]
 fn read_withdrawal(id: &str, response: Option<Value>) -> Result<Vec<Event>, String> {
-    let withdrawal: Withdrawal = serde_json::from_value(response.unwrap_or_default())
+    let answer: CancelAnswer = serde_json::from_value(response.unwrap_or_default())
         .map_err(|error| format!("Unreadable withdrawal from Claude Code: {error}"))?;
     let id = id.to_string();
-    Ok(vec![if withdrawal.cancelled {
+    Ok(vec![if answer.cancelled {
         Event::MessageWithdrawn(id)
     } else {
         Event::MessageKept(id)
     }])
 }
 
+/// Claude Code's answer to `cancel_async_message`.
 #[derive(Deserialize)]
-struct Withdrawal {
+struct CancelAnswer {
     cancelled: bool,
 }
 

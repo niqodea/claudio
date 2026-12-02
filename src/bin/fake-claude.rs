@@ -22,6 +22,10 @@
 //! `FAKE_GATE` names a pipe, the second part waits until someone writes to it, so a test can
 //! act while the line is unfinished.
 //! The message `Write tables` gets a table that fits as a grid, then one too wide for it.
+//! The message `Reply slowly` gets the text `slowly`, streamed, then held for 3 seconds before
+//! the turn ends. A message sent meanwhile waits in the fake's queue, and those that waited get
+//! the text `ok` together, in a turn of their own after it, as Claude Code does. Until then, a
+//! withdrawal takes a message back out of the queue.
 //! The message `Suggest` gets the text `ok`, and after the turn's result, the suggestion
 //! `Run the tests next`.
 //! The message `Write prose and code` gets a heading, a paragraph, a list item and a quote, each
@@ -34,6 +38,7 @@ use std::fs;
 use std::io::{self, BufRead};
 use std::path::{Path, PathBuf};
 use std::process;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -79,6 +84,7 @@ fn main() {
         on_stop: Vec::new(),
         asks_waiting: 0,
         held: None,
+        slow: None,
     };
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -88,6 +94,9 @@ fn main() {
     }
     if let Some(held) = fake.held {
         held.join().expect("the held command's thread ends");
+    }
+    if let Some((_, slow)) = fake.slow {
+        slow.join().expect("the slow reply's thread ends");
     }
 }
 
@@ -108,7 +117,12 @@ struct Fake {
     asks_waiting: usize,
     /// The thread that sends the held command's end once its release file appears.
     held: Option<JoinHandle<()>>,
+    /// The queue of the slow reply's turn, and the thread that ends it.
+    slow: Option<(SlowQueue, JoinHandle<()>)>,
 }
+
+/// The ids of the messages that wait for the slow reply's turn to end, none once it ended.
+type SlowQueue = Arc<Mutex<Option<Vec<String>>>>;
 
 impl Fake {
     /// Answers a control request, and returns whether the request ended the turn that waited
@@ -123,6 +137,7 @@ impl Fake {
                 note_usage_fetch();
                 respond(message, &plan_usage());
             }
+            Some("cancel_async_message") => self.withdraw(message),
             Some("interrupt") if !self.on_interrupt.is_empty() => {
                 for line in std::mem::take(&mut self.on_interrupt) {
                     send(&line);
@@ -160,7 +175,7 @@ impl Fake {
                 self.state("idle");
             }
         }
-        if message["type"] != "user" {
+        if message["type"] != "user" || self.queue(message) {
             return;
         }
         let text = message["message"]["content"].as_str().unwrap_or_default();
@@ -212,6 +227,7 @@ impl Fake {
             contract::HELD_TASK_MESSAGE => return self.send_held_task(),
             contract::PID_TASK_MESSAGE => return self.send_pid_task(),
             contract::REPLY_OK_MESSAGE => return self.send_turn(&[text_line("ok")]),
+            contract::SLOW_REPLY_MESSAGE => return self.send_slow_reply(message),
             LONG_LINE_MESSAGE => return self.send_long_line(),
             TABLES_MESSAGE => return self.send_turn(&[text_line(TABLES)]),
             SUGGEST_MESSAGE => return self.send_suggested_turn(),
@@ -293,6 +309,70 @@ impl Fake {
             "session_id": self.session_id(),
         });
         send(&suggestion.to_string());
+    }
+
+    /// Puts the message in the queue while the slow reply holds its turn, and gives whether it
+    /// did.
+    fn queue(&self, message: &Value) -> bool {
+        let Some((queue, _)) = &self.slow else {
+            return false;
+        };
+        let mut queue = queue.lock().expect("the queue's lock");
+        let Some(ids) = queue.as_mut() else {
+            return false;
+        };
+        let id = message["uuid"].as_str().unwrap_or_default();
+        send(&contract::lifecycle(id, "queued"));
+        ids.push(id.to_string());
+        true
+    }
+
+    /// Takes the message the withdrawal `message` names back out of the queue, and answers
+    /// whether it did, as Claude Code does.
+    fn withdraw(&self, message: &Value) {
+        let id = message["request"]["message_uuid"]
+            .as_str()
+            .unwrap_or_default();
+        let withdrawn = self.slow.as_ref().is_some_and(|(queue, _)| {
+            let mut queue = queue.lock().expect("the queue's lock");
+            let Some(ids) = queue.as_mut() else {
+                return false;
+            };
+            let count = ids.len();
+            ids.retain(|queued| queued != id);
+            ids.len() < count
+        });
+        if withdrawn {
+            send(&contract::lifecycle(id, "cancelled"));
+            respond(message, &json!({"cancelled": true, "message_uuid": id}));
+        } else {
+            respond(message, &json!({"cancelled": false}));
+        }
+    }
+
+    /// Sends the slow reply to `message`: its start at once, then its end after a while, on a
+    /// thread, and the turn of the messages that waited meanwhile.
+    fn send_slow_reply(&mut self, message: &Value) {
+        let id = message["uuid"].as_str().unwrap_or_default();
+        send(&contract::lifecycle(id, "started"));
+        send(&text_delta(0, contract::SLOW_REPLY).to_string());
+        let queue = Arc::new(Mutex::new(Some(Vec::<String>::new())));
+        let (thread_queue, sends_states) = (Arc::clone(&queue), self.sends_states);
+        let thread = thread::spawn(move || {
+            thread::sleep(Duration::from_secs(3));
+            send(&text_line(contract::SLOW_REPLY));
+            let ids = (thread_queue.lock().expect("the queue's lock").take()).unwrap_or_default();
+            if ids.is_empty() {
+                return end_turn(sends_states);
+            }
+            send(&json!({"type": "result", "subtype": "success"}).to_string());
+            for id in &ids {
+                send(&contract::lifecycle(id, "started"));
+            }
+            send(&text_line("ok"));
+            end_turn(sends_states);
+        });
+        self.slow = Some((queue, thread));
     }
 
     /// Sends the long line's start, waits for `FAKE_GATE`, and sends its end, as a turn.

@@ -115,7 +115,7 @@ A setting claudio does not know, or a 0, stops claudio with an error that names 
 Keys come in two kinds.
 
 **Session keys** act on the session.
-Session keys work the same in every vi mode, and only Ctrl+E changes your text, through your editor:
+Session keys work the same in every vi mode. Ctrl+E changes your text through your editor, and Ctrl+Q and Ctrl+C add queued messages to it:
 
 | Key    | Action                                                   |
 | ------ | -------------------------------------------------------- |
@@ -129,6 +129,7 @@ Session keys work the same in every vi mode, and only Ctrl+E changes your text, 
 | Ctrl+Y | opens the questions Claude asks, or goes back from them  |
 | Ctrl+N | moves down the options, among the questions              |
 | Ctrl+P | moves up the options, among the questions                |
+| Ctrl+Q | takes the newest queued message back into the box        |
 
 **Every other key works on your text.**
 Enter sends your text, and the other keys edit your text as vi does.
@@ -318,6 +319,20 @@ The subagent's own calls show only in the full view, tagged like `#0a#03`, so a 
 A subagent that Claude resumes with SendMessage keeps its tag, like `○ #0f SendMessage: #0a`.
 While Claude waits for a call, the label row names its tool and tag, like `running Bash #03`.
 Only the subagents that Claude starts show, since Claude Code does not report the calls of a subagent that another one starts.
+
+### Queued messages
+
+A message you send while Claude thinks or writes waits in Claude Code's queue.
+The conversation shows it once Claude reads it: beside the next call's result, or after the turn ends.
+While messages wait, the label row counts them, like `2 queued · Ctrl+Q pops`.
+
+Ctrl+Q takes the newest queued message back into the box, on the lines above your text, with the cursor after it in insert mode.
+Each press takes back the next newest, so the box keeps the messages in the order you sent them.
+Ctrl+C stops Claude's turn and takes every queued message back the same way, with the cursor at the start of the box in normal mode.
+Enter sends what the box holds as one message.
+
+When Claude read a message before it could come back, the label row says `already sent` until your next key.
+When Claude Code drops a queued message before Claude reads it, the conversation shows the message, so you can send it again.
 
 ### Background tasks
 

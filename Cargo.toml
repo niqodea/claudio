@@ -41,6 +41,10 @@ tmux = []
 vim = []
 
 [[test]]
+name = "queue"
+required-features = ["tmux"]
+
+[[test]]
 name = "resize"
 required-features = ["tmux"]
 

@@ -258,7 +258,7 @@ impl Output {
 
     /// The lines of the rows that wait, without the style of each row past its end.
     #[cfg(test)]
-    fn take_lines(&mut self) -> Vec<Line> {
+    pub(crate) fn take_lines(&mut self) -> Vec<Line> {
         self.take_rows().into_iter().map(Row::into_line).collect()
     }
 
@@ -742,6 +742,13 @@ impl Output {
     pub fn show_error(&mut self, error: &str) {
         log::record(&Record::Error(error));
         self.show_notice(Notice::new(NoticeMark::Error, error));
+    }
+
+    /// Shows a message the user sent that Claude Code dropped before Claude read it, so the user
+    /// can send it again.
+    pub fn show_dropped_message(&mut self, text: &str) {
+        let notice = Notice::new(NoticeMark::Error, "Claude Code dropped your message");
+        self.show_notice(notice.quoting(text));
     }
 
     /// Shows the error of a request to the API, which Claude Code words.

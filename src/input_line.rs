@@ -53,7 +53,7 @@ use crate::style::{
 use crate::terminal::{Events, QuietTerminal, Settings, run_in_terminal};
 use crate::text::{Line, Span, Text};
 use crate::vi::{Editor, Mode};
-use crate::wording::{GROUP, Hint, PART, claude_marks, parts, user_marks, with_hint};
+use crate::wording::{EMPTY, GROUP, Hint, PART, claude_marks, parts, user_marks, with_hint};
 use crate::work::{Kind, Work};
 use crate::wrap;
 use crate::{Shared, lock};
@@ -1386,9 +1386,12 @@ impl InputLine {
     /// the right end. Each indicator keeps a fixed width, one character for a count, and text of
     /// varying width goes last, so a change moves nothing the eye learned to find. The budgets
     /// are the context's level, marked and red on a cold cache, and the levels of the plan's
-    /// usage limits. The activity is the tasks that run in the background and the subagents
-    /// that run, and then what the session waits on, the user or Claude, so the user always sees
-    /// whether it is their turn.
+    /// usage limits. The activity is the subagents that run and the tasks that run in the
+    /// background, and then what the session waits on, the user or Claude, so the user always
+    /// sees whether it is their turn. The counts of subagents and tasks always show, even at
+    /// none, in a fixed slot: a task like a server can run for the whole session, and its count
+    /// then stays two grey characters, where text at the row's end would spell it out on every
+    /// row.
     /// Ref: <https://www.nngroup.com/articles/gestalt-proximity/>
     /// Ref: <https://www.nngroup.com/articles/visibility-system-status/>
     /// Ref: <https://www.nngroup.com/articles/horizontal-attention-leans-left/>
@@ -1419,9 +1422,9 @@ impl InputLine {
             .filter(|task| task.kind() == Kind::Command)
             .count();
         let activity = Line::from([
-            background_indicator(commands),
+            running_indicator('A', shared.work.running_subagents(None)),
             " ".into(),
-            agents_indicator(shared.work.running_subagents(None)),
+            running_indicator('B', commands),
         ]);
         let waits_on = waits_on(
             self.gate.hint(),
@@ -1679,17 +1682,17 @@ fn request_place(view: &View) -> Option<String> {
 
 /// The names of the items of one level of the question view, like the questions of a batch:
 /// each item's name, which is its key, green once `done`, with the one `shown` in reverse video.
-/// Letters keep the marks the same size, and set them apart from the options' numbers. A dim `·`
-/// stands for each name of the `room` the level has that it lacks, like `a s · ·`, so the level
-/// shows how much room it has, in the columns it always takes. A level of one item has nothing
-/// to move to, so it shows no names, nor dots.
+/// Letters keep the marks the same size, and set them apart from the options' numbers. A dim
+/// `EMPTY` stands for each name of the `room` the level has that it lacks, like `a s - -`, so the
+/// level shows how much room it has, in the columns it always takes. A level of one item has
+/// nothing to move to, so it shows no names, nor marks.
 fn names(done: &[bool], shown: usize, name: fn(usize) -> char, room: usize) -> Option<Line> {
     (done.len() > 1).then(|| name_row(done, shown, name, room))
 }
 
 /// The names of `done`'s items, as `names` shows them, however many they are.
 fn name_row(done: &[bool], shown: usize, name: fn(usize) -> char, room: usize) -> Line {
-    let dots = (done.len()..room).map(|_| Span::new("·", SUBDUED_ON_BAR));
+    let empty = (done.len()..room).map(|_| Span::new(EMPTY, SUBDUED_ON_BAR));
     let names = done.iter().enumerate().map(|(index, &is_done)| {
         let color = if is_done {
             DONE_OR_ADDED
@@ -1704,7 +1707,7 @@ fn name_row(done: &[bool], shown: usize, name: fn(usize) -> char, room: usize) -
         Span::new(name(index), style)
     });
     let mut row = Line::default();
-    for (index, item) in names.chain(dots).enumerate() {
+    for (index, item) in names.chain(empty).enumerate() {
         if index > 0 {
             row.push(Span::new(" ", SUBDUED_ON_BAR));
         }
@@ -1713,16 +1716,19 @@ fn name_row(done: &[bool], shown: usize, name: fn(usize) -> char, room: usize) -
     row
 }
 
-/// B and how many tasks run in the background, like a shell Claude started, in the bar's grey
-/// however many run, since they need nothing from the user.
-fn background_indicator(tasks: usize) -> Span {
-    Span::new(format!("B{}", show_count(tasks)), SUBDUED_ON_BAR)
-}
-
-/// A and how many subagents run, in the foreground or in the background, in the bar's grey, as
-/// for B.
-fn agents_indicator(agents: usize) -> Span {
-    Span::new(format!("A{}", show_count(agents)), SUBDUED_ON_BAR)
+/// The letter of what runs and how many run, as `show_count` shows it, with `EMPTY` for none, as
+/// financial reports print a zero, so a count of some stands out by its shape from none. It is in
+/// the bar's grey however many run, since what runs needs nothing from the user. A level keeps
+/// its 0, as `show_level` shows it, since a level of 0 is a reading on its scale, where a count
+/// of none is the absence of what it counts.
+/// Ref: <https://learn.microsoft.com/en-us/archive/blogs/dynamics_financial_reporting/displaying-zeros-as-dashes-in-management-reporter>
+fn running_indicator(letter: char, count: usize) -> Span {
+    let count = if count == 0 {
+        EMPTY.to_string()
+    } else {
+        show_count(count)
+    };
+    Span::new(format!("{letter}{count}"), SUBDUED_ON_BAR)
 }
 
 /// What the session waits on, which the label row names at its end, so its width varies at the
@@ -2384,9 +2390,10 @@ mod tests {
 
     #[test]
     fn a_count_keeps_one_character() {
-        assert_eq!(background_indicator(0), Span::new("B0", SUBDUED_ON_BAR));
-        assert_eq!(background_indicator(9), Span::new("B9", SUBDUED_ON_BAR));
-        assert_eq!(background_indicator(10), Span::new("B+", SUBDUED_ON_BAR));
+        assert_eq!(running_indicator('B', 0), Span::new("B-", SUBDUED_ON_BAR));
+        assert_eq!(running_indicator('B', 1), Span::new("B1", SUBDUED_ON_BAR));
+        assert_eq!(running_indicator('B', 9), Span::new("B9", SUBDUED_ON_BAR));
+        assert_eq!(running_indicator('B', 10), Span::new("B+", SUBDUED_ON_BAR));
     }
 
     #[test]
@@ -2399,7 +2406,7 @@ mod tests {
                 ("a", DONE_OR_ADDED),
                 (" ", SUBDUED_ON_BAR),
                 ("s", SUBDUED_ON_BAR.reversed()),
-                (" · ·", SUBDUED_ON_BAR)
+                (" - -", SUBDUED_ON_BAR)
             ])
         );
     }
@@ -2422,9 +2429,9 @@ mod tests {
             is_submitted: false,
             sends_at_once: false,
         };
-        assert_eq!(request_names(&view(1, 0, 1)).text(), "q · · ·");
+        assert_eq!(request_names(&view(1, 0, 1)).text(), "q - - -");
         assert_eq!(request_place(&view(1, 0, 1)), None);
-        assert_eq!(request_names(&view(2, 0, 1)).text(), "q w · ·");
+        assert_eq!(request_names(&view(2, 0, 1)).text(), "q w - -");
         let sixth = request_names(&view(6, 5, 2));
         assert_eq!(sixth, Line::from(Span::new("q w e r", SUBDUED_ON_BAR)));
         assert_eq!(request_place(&view(6, 5, 2)).as_deref(), Some("6/6"));

@@ -146,8 +146,8 @@ While a vi command is half typed, its last 3 keys show just left of that letter,
 Enter and the session keys cancel a half-typed command and still do their usual job.
 A dim `~` marks each row of the box past your text's end, as vim marks the rows past a buffer's end.
 
-`B` on the label row counts the tasks Claude runs in the background, up to 9 and then `+`.
-`A` after `B` counts the subagents that run, in the foreground or in the background, also up to 9 and then `+`.
+`A` on the label row counts the subagents that run, in the foreground or in the background, up to 9 and then `+`, with `-` for none.
+`B` after `A` counts the tasks Claude runs in the background, also up to 9 and then `+`, with `-` for none.
 
 ### Suggestions
 
@@ -231,7 +231,7 @@ Each request goes to Claude Code as soon as you answer it.
 
 - The title says the request's kind: `── Question`, `── Plan` or `── Permission`. When more than one request waits, it also shows the place of the one shown, like `── Plan ──── 2/7 ──`.
 - The label row names the request: a question by its header, a call by its tool, and a plan as `Plan`.
-- The label row's right end shows your progress. `a`, `s`, `d` and `f` are a call's questions, green once submitted. `q`, `w`, `e` and `r` are the requests. The one shown is in reverse, like `a s · · │ q w e ·`.
+- The label row's right end shows your progress. `a`, `s`, `d` and `f` are a call's questions, green once submitted. `q`, `w`, `e` and `r` are the requests. The one shown is in reverse, like `a s - - │ q w e -`. A `-` stands for a slot with nothing in it.
 - The block under the title shows the request in 8 rows, whatever its length, so the options never move while you answer.
 - A longer question ends in `… N more lines · Ctrl+O shows it whole`. Ctrl+O there opens the whole conversation at the request, to read with less's keys, and `q` brings you back.
 - When a question's options have previews, like code to compare, the block shows the preview of the option under the cursor.

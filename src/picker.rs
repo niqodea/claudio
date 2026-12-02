@@ -24,19 +24,19 @@ use crate::markdown::is_fence;
 use crate::render::markdown_lines;
 use crate::style::{ATTENTION, DONE_OR_ADDED, MARK, PLAIN, STRONG, SUBDUED};
 use crate::text::{Line, Span};
-use crate::wording::{Hint, hints};
+use crate::wording::{EMPTY, Hint, hints};
 
 /// The key of the user's own answer, and its mark, the same on every question.
 pub const OWN_KEY: char = '>';
 
 /// The keys that go to a batch's questions, which also name them. Claude Code asks at most four
-/// questions in a call, so a fifth would have no key, and its name would show as `·`.
+/// questions in a call, so a fifth would have no key, and its name would show as `EMPTY`.
 /// Ref: `questions` of `AskUserQuestionInput` in `sdk-tools.d.ts`, of at most 4 items
 pub const QUESTION_KEYS: [char; 4] = ['a', 's', 'd', 'f'];
 
 /// The name of the batch's question at `index`.
 pub fn question_name(index: usize) -> char {
-    QUESTION_KEYS.get(index).copied().unwrap_or('·')
+    QUESTION_KEYS.get(index).copied().unwrap_or(EMPTY)
 }
 
 /// The keys that go to the first four requests that wait, which also name them, on the row above

@@ -68,7 +68,12 @@ use std::time::Duration;
 
 use common::{Tmux, quote};
 
-const LABEL_MARK: &str = "│ B";
+/// Whether `line` is the label row, which starts with the marks of whose turn it is and the
+/// context's level however narrow the screen, while its end gives way.
+fn is_label_row(line: &str) -> bool {
+    let level = line.trim_start_matches(['›', '‹']);
+    line != level && (level.starts_with(" T") || level.starts_with("*T"))
+}
 /// The start of the label row once Claude Code told whether the session's cache is warm, before
 /// which a message waits for a second Enter, and the label row shows `*` in front of the T.
 const KNOWN_CACHE: &str = "›› T";
@@ -119,10 +124,7 @@ fn a_shrink_while_a_reply_is_on_its_way_loses_nothing_and_leaves_nothing() {
         shown, expected,
         "the conversation lost or repeated lines:\n{history}"
     );
-    let labels = history
-        .lines()
-        .filter(|line| line.contains(LABEL_MARK))
-        .count();
+    let labels = history.lines().filter(|line| is_label_row(line)).count();
     assert_eq!(labels, 1, "copies of the label row stayed:\n{history}");
 }
 
@@ -179,10 +181,7 @@ fn a_shrink_below_the_unfinished_line_leaves_one_copy_of_its_start() {
         let count = lines.iter().filter(|line| **line == message).count();
         assert_eq!(count, 1, "{message} is not there once:\n{history}");
     }
-    let labels = lines
-        .iter()
-        .filter(|line| line.contains(LABEL_MARK))
-        .count();
+    let labels = lines.iter().filter(|line| is_label_row(line)).count();
     assert_eq!(labels, 1, "copies of the label row stayed:\n{history}");
 }
 
@@ -461,15 +460,10 @@ impl Session {
         self.pane("pane_height") - self.label_row() - 1 - BOX_ROWS
     }
 
-    /// The row of the screen, from 0, that the label row is on, which starts with the marks of
-    /// whose turn it is and the context's level however narrow the screen, while its end gives
-    /// way.
+    /// The row of the screen, from 0, that the label row is on.
     fn label_row(&self) -> usize {
         (self.tmux.screen().lines())
-            .position(|line| {
-                let level = line.trim_start_matches(['›', '‹']);
-                line != level && (level.starts_with(" T") || level.starts_with("*T"))
-            })
+            .position(is_label_row)
             .expect("the label row is on screen")
     }
 
@@ -478,7 +472,7 @@ impl Session {
         self.tmux
             .run(&["capture-pane", "-p", "-S", "-", "-E", "-1", "-t", "main"])
             .lines()
-            .filter(|line| line.contains(LABEL_MARK))
+            .filter(|line| is_label_row(line))
             .count()
     }
 

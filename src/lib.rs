@@ -117,7 +117,7 @@ struct Queued {
 pub enum Withdrawal {
     /// Ctrl+Q, which takes the newest message back for the user to go on writing it.
     Pop,
-    /// Ctrl+C, which stops Claude's turn and takes every queued message back.
+    /// A stop of Claude's turn, which takes every queued message back.
     Stop,
 }
 

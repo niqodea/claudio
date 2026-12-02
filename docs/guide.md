@@ -115,7 +115,7 @@ A setting claudio does not know, or a 0, stops claudio with an error that names 
 Keys come in two kinds.
 
 **Session keys** act on the session.
-Session keys work the same in every vi mode. Ctrl+E changes your text through your editor, and Ctrl+Q and Ctrl+C add queued messages to it:
+Session keys work the same in every vi mode. Ctrl+E changes your text through your editor, and Ctrl+Q and the keys that stop Claude's turn add queued messages to it:
 
 | Key    | Action                                                   |
 | ------ | -------------------------------------------------------- |
@@ -328,7 +328,7 @@ While messages wait, the label row counts them, like `2 queued · Ctrl+Q pops`.
 
 Ctrl+Q takes the newest queued message back into the box, on the lines above your text, with the cursor after it in insert mode.
 Each press takes back the next newest, so the box keeps the messages in the order you sent them.
-Ctrl+C stops Claude's turn and takes every queued message back the same way, with the cursor at the start of the box in normal mode.
+A key that stops Claude's turn, like Ctrl+C, Ctrl+K or Ctrl+L, takes every queued message back the same way, with the cursor at the start of the box in normal mode.
 Enter sends what the box holds as one message.
 
 When Claude read a message before it could come back, the label row says `already sent` until your next key.

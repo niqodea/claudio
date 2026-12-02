@@ -32,6 +32,49 @@ fn ctrl_c_takes_every_queued_message_back_into_the_box() {
     session.wait_for_box(&["irst", "second"], " N");
 }
 
+/// Ctrl+L stops the turn too, at its second press, which takes every queued message back into
+/// the box.
+#[test]
+fn ctrl_l_takes_every_queued_message_back_into_the_box() {
+    let session = Session::start();
+    // A context that holds nothing has nothing to clear, and the slow reply's call reports what
+    // the context holds only once it ends
+    session.send("hello");
+    session.tmux.wait_until("Claude's turn ends", || {
+        let screen = session.tmux.screen();
+        screen.contains("‹‹") && screen.contains("│ idle")
+    });
+    session.queue_two();
+    session.press("C-l");
+    session.tmux.wait_until("Ctrl+L names its loss", || {
+        session.tmux.screen().contains("clears the context")
+    });
+    session.press("C-l");
+    session.wait_for_box(&["first", "second"], " N");
+}
+
+/// The messages taken back reach Claude only as what Enter sends then: once, as one message,
+/// which the conversation shows above the emptied box.
+#[test]
+fn messages_taken_back_reach_claude_only_once_sent_again() {
+    let session = Session::start_with_two_queued();
+    session.press("C-c");
+    session.wait_for_box(&["first", "second"], " N");
+    session.press("Enter");
+    session.wait_for_box(&[], "");
+    session
+        .tmux
+        .wait_until("the conversation shows the message once", || {
+            let screen = session.tmux.screen();
+            let rows: Vec<&str> = screen.lines().map(str::trim_end).collect();
+            let count = |text| rows.iter().filter(|row| **row == text).count();
+            let first = rows.iter().position(|row| *row == "first");
+            count("first") == 1
+                && count("second") == 1
+                && first.is_some_and(|index| rows.get(index + 1) == Some(&"second"))
+        });
+}
+
 /// claudio, with the fake Claude Code, in a tmux server of its own.
 struct Session {
     tmux: Tmux,
@@ -42,6 +85,14 @@ impl Session {
     /// A session where Claude writes a slow reply, while the messages `first` and `second` wait
     /// in the queue.
     fn start_with_two_queued() -> Self {
+        let session = Session::start();
+        session.queue_two();
+        session
+    }
+
+    /// Starts claudio, and waits until Claude Code tells the cache's state, before which a
+    /// message waits for a second Enter.
+    fn start() -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let config_dir = dir.path().join("config");
         fs::create_dir_all(&config_dir).expect("the config directory");
@@ -56,22 +107,25 @@ impl Session {
             tmux: Tmux::start(80, 24, &program),
             _dir: dir,
         };
-        // Until Claude Code tells the cache's state, a message waits for a second Enter
         session
             .tmux
             .wait_until("Claude Code tells the cache's state", || {
                 session.tmux.screen().contains("›› T")
             });
-        session.send("Reply slowly");
-        session.tmux.wait_until("Claude writes", || {
-            session.tmux.screen().contains("│ writing")
-        });
-        session.send("first");
-        session.send("second");
-        session.tmux.wait_until("both messages wait", || {
-            session.tmux.screen().contains("2 queued · Ctrl+Q pops")
-        });
         session
+    }
+
+    /// Has Claude write a slow reply, and sends the messages `first` and `second`, which wait in
+    /// the queue meanwhile.
+    fn queue_two(&self) {
+        self.send("Reply slowly");
+        self.tmux
+            .wait_until("Claude writes", || self.tmux.screen().contains("│ writing"));
+        self.send("first");
+        self.send("second");
+        self.tmux.wait_until("both messages wait", || {
+            self.tmux.screen().contains("2 queued · Ctrl+Q pops")
+        });
     }
 
     fn type_text(&self, text: &str) {

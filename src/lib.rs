@@ -108,20 +108,6 @@ struct Shared {
     /// Whether Claude read a message that the user asked back before Claude Code could take it
     /// back, which the label row says until the user's next key.
     is_withdrawal_late: bool,
-    /// The way claudio makes for a queued message, from the first move of a call to the
-    /// background until Claude Code answered every move. Claude Code answers every request, so
-    /// the way ends. Were a move left unanswered, no later message would make way, and each
-    /// would wait for the calls to end.
-    making_way: Option<MakingWay>,
-}
-
-/// The way claudio makes for the queued message `message_id`.
-struct MakingWay {
-    message_id: String,
-    /// The calls whose move to the background Claude Code has yet to answer.
-    waiting: Vec<String>,
-    /// Claude Code's reason for refusing a move, once it refused one.
-    refusal: Option<String>,
 }
 
 /// A message that waits in Claude Code's queue, by the id claudio sent it with.
@@ -270,50 +256,14 @@ impl Shared {
 
     /// How to make way for the queue, none while no message waits behind a call that runs in
     /// the foreground, which can run for a long time. With no such call, Claude reads the queue
-    /// at the next tool result or the turn's end by itself, and send now would stop the turn. A
-    /// message that joins the queue and a task that starts each change one side of this, so
-    /// each checks it under the lock that notes the change, and the one that comes second sees
-    /// the first. The plan moves only the calls that the way being made does not move yet, and
-    /// joins them to it.
-    fn plan_way(&mut self) -> Option<MakeWay> {
-        let oldest = self.queue.iter().find(|queued| queued.back.is_none())?;
-        let message_id = oldest.id.clone();
-        let calls: Vec<String> = (self.work.foreground_calls().into_iter())
-            .filter(|call| (self.making_way.as_ref()).is_none_or(|way| !way.waiting.contains(call)))
-            .collect();
-        if calls.is_empty() {
-            return None;
-        }
-        let way = self.making_way.get_or_insert_with(|| MakingWay {
-            message_id,
-            waiting: Vec::new(),
-            refusal: None,
-        });
-        way.waiting.extend(calls.iter().cloned());
-        Some(MakeWay { calls })
-    }
-
-    /// Notes Claude Code's answer to the move of the call `call`, refused for the reason
-    /// `refusal` when it is some. Once every move is answered, the message goes now, or, after
-    /// a refusal, waits in the queue, and the conversation says why.
-    fn note_moved(&mut self, call: &str, refusal: Option<String>, forward: &dyn Fn(Input)) {
-        let Some(way) = &mut self.making_way else {
-            return;
-        };
-        way.waiting.retain(|waiting| waiting != call);
-        if way.refusal.is_none() {
-            way.refusal = refusal;
-        }
-        if !way.waiting.is_empty() {
-            return;
-        }
-        let Some(way) = self.making_way.take() else {
-            return;
-        };
-        match way.refusal {
-            None => forward(Input::SendNow(way.message_id)),
-            Some(reason) => self.output.show_unmoved(&reason),
-        }
+    /// at the next tool result or the turn's end by itself. A message that joins the queue and a
+    /// task that starts each change one side of this, so each checks it under the lock that
+    /// notes the change, and the one that comes second sees the first. A plan can move a call again
+    /// before Claude Code tells that the call moved, which does nothing.
+    fn plan_way(&self) -> Option<MakeWay> {
+        self.queue.iter().find(|queued| queued.back.is_none())?;
+        let calls = self.work.foreground_calls();
+        (!calls.is_empty()).then_some(MakeWay { calls })
     }
 
     /// Takes the message `id` out of the queue, and gives its text, when it waits there.
@@ -478,7 +428,7 @@ impl Shared {
             Event::MessageDropped(id) => self.note_dropped(&id),
             Event::MessageWithdrawn(id) => self.note_withdrawn(&id),
             Event::MessageKept(id) => self.note_kept(&id),
-            Event::Moved { call, refusal } => self.note_moved(&call, refusal, forward),
+            Event::MoveRefused(reason) => self.output.show_unmoved(&reason),
             Event::TurnEnd(end) => {
                 self.output.show_turn_end(&end);
                 forward(Input::TurnEnded);
@@ -652,7 +602,6 @@ fn run() -> Result<Exit, String> {
         asked_back: VecDeque::new(),
         withdrawn: Vec::new(),
         is_withdrawal_late: false,
-        making_way: None,
     }));
     let (input_sender, inputs) = mpsc::channel();
 
@@ -1001,7 +950,6 @@ mod tests {
             asked_back: VecDeque::new(),
             withdrawn: Vec::new(),
             is_withdrawal_late: false,
-            making_way: None,
         }
     }
 
@@ -1075,81 +1023,17 @@ mod tests {
         assert_eq!(note_all(&mut shared, started()), 0);
     }
 
-    /// `shared` with the message `m` queued behind the calls `a` and `b`, whose moves wait for
-    /// Claude Code's answers.
-    fn making_way() -> Shared {
-        let mut shared = shared();
-        for (call, task) in [("a", "t1"), ("b", "t2")] {
-            note_all(
-                &mut shared,
-                vec![
-                    Event::ToolUse(protocol::ToolUse {
-                        id: call.to_string(),
-                        name: "Bash".to_string(),
-                        input: serde_json::Map::new(),
-                        subagent: None,
-                    }),
-                    Event::TaskStarted {
-                        task_id: task.to_string(),
-                        tool_use_id: Some(call.to_string()),
-                        kind: Kind::Command,
-                        place: Place::Foreground,
-                        description: "Run sleep 4".to_string(),
-                    },
-                ],
-            );
-        }
-        queue(&mut shared, "m", "hello");
-        let mut calls = shared.plan_way().expect("a plan").calls;
-        calls.sort();
-        assert_eq!(calls, ["a", "b"]);
-        shared
-    }
-
-    /// The messages that `events` ask the main thread to send now.
-    fn sent_now(shared: &mut Shared, events: Vec<Event>) -> Vec<String> {
-        let sent = RefCell::new(Vec::new());
-        for event in events {
-            shared.note(event, &|input| {
-                if let Input::SendNow(id) = input {
-                    sent.borrow_mut().push(id);
-                }
-            });
-        }
-        sent.into_inner()
-    }
-
-    fn moved(call: &str, refusal: Option<&str>) -> Event {
-        Event::Moved {
-            call: call.to_string(),
-            refusal: refusal.map(str::to_string),
-        }
-    }
-
-    #[test]
-    fn a_message_goes_now_once_claude_code_moved_every_call() {
-        let mut shared = making_way();
-        assert_eq!(
-            sent_now(&mut shared, vec![moved("a", None)]),
-            Vec::<String>::new()
-        );
-        assert_eq!(sent_now(&mut shared, vec![moved("b", None)]), ["m"]);
-        assert!(shared.making_way.is_none());
-    }
-
     #[test]
     fn a_refused_move_leaves_the_message_in_the_queue_and_says_why() {
-        let mut shared = making_way();
-        shared.output.take_lines();
+        let mut shared = shared();
+        queue(&mut shared, "m", "hello");
         let refusal = "Background tasks are disabled in this session.";
-        let events = vec![moved("a", Some(refusal)), moved("b", None)];
-        assert_eq!(sent_now(&mut shared, events), Vec::<String>::new());
+        note_all(&mut shared, vec![Event::MoveRefused(refusal.to_string())]);
         assert_eq!(shared.queued_ids(), ["m"]);
         let lines: Vec<String> = (shared.output.take_lines().iter())
             .map(text::Line::text)
             .collect();
         assert!(lines.iter().any(|line| line.contains(refusal)));
-        assert!(shared.making_way.is_none());
     }
 
     #[test]

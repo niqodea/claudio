@@ -149,14 +149,6 @@ impl Fake {
                 respond(message, &plan_usage());
             }
             Some("cancel_async_message") => self.withdraw(message),
-            // Send now for a message that Claude already reads does nothing
-            Some("interrupt")
-                if message["request"]["send_now"] == true
-                    && !self.is_waiting(
-                        message["request"]["message_uuid"]
-                            .as_str()
-                            .unwrap_or_default(),
-                    ) => {}
             Some("interrupt") if self.is_slow_reply_running() => {
                 self.stop_slow_reply();
                 return true;
@@ -185,8 +177,8 @@ impl Fake {
                 self.state("idle");
                 return true;
             }
-            // The move of a command happens with the send now that follows
-            Some("background_tasks") => respond(message, &json!({"backgrounded": true})),
+            // A call with no task in the foreground has nothing to move
+            Some("background_tasks") => respond(message, &json!({"backgrounded": false})),
             _ => {}
         }
         false
@@ -260,10 +252,10 @@ impl Fake {
             SUGGEST_MESSAGE => return self.send_suggested_turn(),
             PROSE_AND_CODE_MESSAGE => return self.send_turn(&[text_line(PROSE_AND_CODE)]),
             contract::MOVED_CALL_MESSAGE => {
-                return self.wait_for_interrupt(&contract::moved_call(), 2);
+                return self.wait_for_background(&contract::moved_call(), 2);
             }
             contract::MOVED_SUBAGENT_MESSAGE => {
-                return self.wait_for_background(&contract::moved_subagent());
+                return self.wait_for_background(&contract::moved_subagent(), 4);
             }
             contract::STOPPED_CALL_MESSAGE => {
                 return self.wait_for_interrupt(&contract::stopped_call(), 1);
@@ -352,15 +344,6 @@ impl Fake {
         send(&contract::lifecycle(id, "queued"));
         waiting.push(message.clone());
         true
-    }
-
-    /// Whether the message `id` waits behind a call or for the slow reply's turn to end.
-    fn is_waiting(&self, id: &str) -> bool {
-        self.behind_call.iter().any(|waiting| waiting == id)
-            || self.slow.as_ref().is_some_and(|(queue, _)| {
-                (queue.lock().expect("the queue's lock").as_ref())
-                    .is_some_and(|waiting| waiting.iter().any(|message| message["uuid"] == id))
-            })
     }
 
     /// Whether the slow reply's turn runs.
@@ -556,11 +539,11 @@ impl Fake {
         self.on_interrupt = rest.to_vec();
     }
 
-    /// Sends the subagent's call and start, and its command's, which start `lines`, and keeps
-    /// the rest for the move to the background that ends the turn.
-    fn wait_for_background(&mut self, lines: &[String]) {
+    /// Sends the first `start_lines` of `lines`, the calls and the starts of their tasks, and
+    /// keeps the rest for the move to the background that ends the turn.
+    fn wait_for_background(&mut self, lines: &[String], start_lines: usize) {
         let lines = without_check_start(lines);
-        let (start, rest) = lines.split_at(4);
+        let (start, rest) = lines.split_at(start_lines);
         for line in start {
             send(line);
         }

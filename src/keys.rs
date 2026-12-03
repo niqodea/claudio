@@ -28,7 +28,7 @@ pub enum Phase {
 ///
 /// Claude Code also accepts a plain message while a question waits, though its interface
 /// never sends one: the message queues behind the question, and Claude reads it right after the
-/// answer, in the same turn. A message sent with send now cancels the question instead.
+/// answer, in the same turn.
 ///
 /// Undocumented: [`crate::contract::a_message_waits_behind_a_question`], for the plain message
 #[derive(Clone)]

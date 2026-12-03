@@ -101,7 +101,7 @@ impl Setup {
 }
 
 /// The checks, by setup.
-pub const CHECKS: [Check; 34] = [
+pub const CHECKS: [Check; 32] = [
     Check {
         name: "a slow permission check is told",
         setup: Setup::Hermetic(a_slow_permission_check_is_told),
@@ -119,12 +119,8 @@ pub const CHECKS: [Check; 34] = [
         setup: Setup::Hermetic(a_call_moved_to_the_background_is_told),
     },
     Check {
-        name: "a call moved by its id makes way for send now",
-        setup: Setup::Hermetic(a_call_moved_by_its_id_makes_way_for_send_now),
-    },
-    Check {
-        name: "a late send now leaves the turn alone",
-        setup: Setup::Hermetic(a_late_send_now_leaves_the_turn_alone),
+        name: "a subagent moved by its call goes on",
+        setup: Setup::Hermetic(a_subagent_moved_by_its_call_goes_on),
     },
     Check {
         name: "a queued message is told as Claude reads it",
@@ -185,10 +181,6 @@ pub const CHECKS: [Check; 34] = [
     Check {
         name: "session state comes with its variable",
         setup: Setup::Live(session_state_comes_with_its_variable),
-    },
-    Check {
-        name: "send now is announced",
-        setup: Setup::Live(send_now_is_announced),
     },
     Check {
         name: "the paying key is named by its source",
@@ -277,29 +269,6 @@ pub fn session_states_of_a_turn() -> Vec<String> {
 #[must_use]
 pub fn session_state(state: &str) -> String {
     json!({"type": "system", "subtype": "session_state_changed", "state": state}).to_string()
-}
-
-/// From Claude Code's changelog and seen with Claude Code: the fields of a send-now interrupt are
-/// Claude Code's own, absent from the SDK's types, and Claude Code announces them as
-/// `interrupt_send_now_v1` in the capabilities of its init. One without them takes the request
-/// as a plain interrupt.
-/// Ref: <https://code.claude.com/docs/en/changelog>, on send now moving running tools to the
-/// background
-pub(crate) fn send_now_is_announced(claude: &Live) -> Result<(), String> {
-    // A clear starts a session, whose init comes without a call
-    let lines = claude.start()?.clear_once()?;
-    let announces = lines.iter().any(|line| {
-        let line: Value = serde_json::from_str(line).unwrap_or_default();
-        line["subtype"] == "init"
-            && line["capabilities"]
-                .as_array()
-                .is_some_and(|capabilities| capabilities.contains(&json!("interrupt_send_now_v1")))
-    });
-    if announces {
-        Ok(())
-    } else {
-        Err("no init has the interrupt_send_now_v1 capability".to_string())
-    }
 }
 
 /// Seen with Claude Code: `ANTHROPIC_API_KEY` fills the account's
@@ -634,11 +603,11 @@ pub(crate) fn a_background_task_is_told_from_start_to_end(fake: &Hermetic) -> Re
 }
 
 /// Seen with Claude Code: while a command runs in the foreground, a move to the background by
-/// the command's id, then send now for a message, as claudio sends them, take the command to the
+/// the command's id, sent after a message, as claudio sends them, takes the command to the
 /// background. Its task started in the foreground, as for any command that runs for a while,
-/// then a `task_updated` says it moved, before the call's result. The turn then ends as a
-/// success whose `terminal_reason` is `aborted_tools`, and Claude reads the message in a turn of
-/// its own. The task's end then comes as for any background task.
+/// then a `task_updated` says it moved, and within a second the call gets a result that says
+/// so. Claude reads the message beside that result, in the same turn, which ends as a success.
+/// The task's end then comes as for any background task.
 pub(crate) fn a_call_moved_to_the_background_is_told(fake: &Hermetic) -> Result<(), String> {
     let lines = fake.run(|run| {
         run.send_message(MOVED_CALL_MESSAGE)?;
@@ -648,19 +617,19 @@ pub(crate) fn a_call_moved_to_the_background_is_told(fake: &Hermetic) -> Result<
             .find(|line| line["subtype"] == "task_started")
             .map_or("", |line| line["tool_use_id"].as_str().unwrap_or(""))
             .to_string();
-        lines.extend(make_way(run, &call)?);
+        make_way(run, &call)?;
         lines.extend(run.read_until(is_no_background_task)?);
         Ok(lines)
     })?;
     compare(MOVE_KINDS, &lines, &moved_call())
 }
 
-/// Seen with Claude Code: a move to the background by a call's id, sent after a message, then
-/// send now once Claude Code accepted the move, as claudio sends them, spare the subagent the
-/// call started, as send now finds nothing that runs in the foreground. Claude Code alone
-/// stops the turn for a subagent that runs in the foreground, and the subagent with it. The
-/// move leaves the subagent's own command in the foreground, where the subagent waits for it.
-pub(crate) fn a_call_moved_by_its_id_makes_way_for_send_now(fake: &Hermetic) -> Result<(), String> {
+/// Seen with Claude Code: a move to the background by a call's id, sent after a message, as
+/// claudio sends them, takes the subagent the call started to the background, where it goes on.
+/// The call gets a result that says so at once, and Claude reads the message beside it, in the
+/// same turn. The move leaves the subagent's own command in the foreground, where the subagent
+/// waits for it.
+pub(crate) fn a_subagent_moved_by_its_call_goes_on(fake: &Hermetic) -> Result<(), String> {
     let lines = fake.run(|run| {
         run.send_message(MOVED_SUBAGENT_MESSAGE)?;
         let mut lines = run.read_until(|line| {
@@ -671,7 +640,7 @@ pub(crate) fn a_call_moved_by_its_id_makes_way_for_send_now(fake: &Hermetic) -> 
             .find(|line| line["subtype"] == "task_started")
             .map_or("", |line| line["tool_use_id"].as_str().unwrap_or(""));
         let agent_call = agent_call.to_string();
-        lines.extend(make_way(run, &agent_call)?);
+        make_way(run, &agent_call)?;
         lines.extend(run.read_until(is_no_background_task)?);
         Ok(lines)
     })?;
@@ -679,9 +648,8 @@ pub(crate) fn a_call_moved_by_its_id_makes_way_for_send_now(fake: &Hermetic) -> 
 }
 
 /// Sends the message `MOVE_MESSAGE_ID` while `call` runs in the foreground, and makes way for
-/// it as claudio does: the move of `call`, then, once Claude Code accepted it, send now. Gives
-/// what Claude Code wrote until it answered the move.
-fn make_way(run: &mut Run, call: &str) -> Result<Vec<Value>, String> {
+/// it as claudio does.
+fn make_way(run: &mut Run, call: &str) -> Result<(), String> {
     run.send(&protocol::Command::Message {
         id: MOVE_MESSAGE_ID,
         text: REPLY_OK_MESSAGE,
@@ -692,23 +660,15 @@ fn make_way(run: &mut Run, call: &str) -> Result<Vec<Value>, String> {
     for command in plan.moves() {
         run.send(&command)?;
     }
-    let lines = run.read_until(|line| {
-        let events = read_events(&line.to_string()).unwrap_or_default();
-        matches!(events.as_slice(), [Event::Moved { refusal: None, .. }])
-    })?;
-    run.send(&protocol::Command::SendNow {
-        request_id: "claudio-check-send-now".to_string(),
-        message_id: MOVE_MESSAGE_ID,
-    })?;
-    Ok(lines)
+    Ok(())
 }
 
-/// Seen with Claude Code: a message sent while Claude works, without send now, waits in Claude
-/// Code's queue, and `command_lifecycle` says `started` once Claude reads it, before Claude's
-/// reply to it. Messages that wait together reach Claude joined in one, each with its own
-/// `started`. Sent while Claude writes the turn's last reply, they start a turn of their own,
-/// after that turn's end. Sent while Claude waits on a tool, they reach Claude beside the tool's
-/// result, in the same turn.
+/// Seen with Claude Code: a message sent while Claude works waits in Claude Code's queue, and
+/// `command_lifecycle` says `started` once Claude reads it, before Claude's reply to it.
+/// Messages that wait together reach Claude joined in one, each with its own `started`. Sent
+/// while Claude writes the turn's last reply, they start a turn of their own, after that turn's
+/// end. Sent while Claude waits on a tool, they reach Claude beside the tool's result, in the
+/// same turn.
 pub(crate) fn a_queued_message_is_told_as_claude_reads_it(fake: &Hermetic) -> Result<(), String> {
     let lines = fake.run(|run| {
         run.send_message(SLOW_REPLY_MESSAGE)?;
@@ -864,9 +824,9 @@ pub fn refused_calls() -> Vec<String> {
 /// The id of the message that a check sends while a question waits.
 pub const QUESTION_QUEUED_MESSAGE_ID: &str = "claudio-check-behind-question";
 
-/// Seen with Claude Code: a message sent without send now while a question waits leaves the
-/// question waiting. The message waits in Claude Code's queue, and Claude reads it once the
-/// question is answered, after the call's result, in the same turn.
+/// Seen with Claude Code: a message sent while a question waits leaves the question waiting.
+/// The message waits in Claude Code's queue, and Claude reads it once the question is answered,
+/// after the call's result, in the same turn.
 pub(crate) fn a_message_waits_behind_a_question(fake: &Hermetic) -> Result<(), String> {
     let lines = fake.run_asking(|run| {
         run.send_message(REFUSED_CALL_MESSAGE)?;
@@ -912,42 +872,6 @@ pub fn message_behind_question() -> Vec<String> {
 const CLEAR_ID: &str = "claudio-check-clear";
 /// The id of the command that the check of commands runs.
 pub const COMMAND_ID: &str = "claudio-check-command";
-
-/// Seen with Claude Code: send now for a message that Claude already reads leaves the turn that
-/// answers it alone: Claude writes its whole reply, and the turn ends as a success.
-pub(crate) fn a_late_send_now_leaves_the_turn_alone(fake: &Hermetic) -> Result<(), String> {
-    let lines = fake.run(|run| {
-        run.send_message(SLOW_REPLY_MESSAGE)?;
-        let mut lines = run
-            .read_until(|line| line["type"] == "command_lifecycle" && line["state"] == "started")?;
-        run.send(&protocol::Command::SendNow {
-            request_id: "claudio-check-send-now".to_string(),
-            message_id: CHECK_MESSAGE_ID,
-        })?;
-        lines.extend(run.read_until(is_turn_end)?);
-        Ok(lines)
-    })?;
-    compare(
-        &["message read", "text end", "turn end"],
-        &lines,
-        &late_send_now(),
-    )
-}
-
-/// What Claude Code writes for a slow reply, with a send now for its message as it starts.
-#[must_use]
-pub fn late_send_now() -> Vec<String> {
-    let reply = json!({
-        "type": "assistant",
-        "message": {"content": [{"type": "text", "text": SLOW_REPLY}]},
-        "parent_tool_use_id": null,
-    });
-    vec![
-        lifecycle(CHECK_MESSAGE_ID, "started"),
-        reply.to_string(),
-        json!({"type": "result", "subtype": "success"}).to_string(),
-    ]
-}
 
 /// Seen with Claude Code: a command sent with an id, like `/cost`, is told by the id in
 /// `command_lifecycle` as a message is, `started` as Claude Code runs it, before what it writes.
@@ -1746,9 +1670,9 @@ pub fn stopped_background_task() -> Vec<String> {
     lines.iter().map(Value::to_string).collect()
 }
 
-/// What Claude Code writes for a command that a message sent with send now moves
-/// to the background, without the turns' other lines. The call comes of the first message, and
-/// the rest of send now.
+/// What Claude Code writes for a command that claudio moves to the background for a message,
+/// without the turns' other lines. The call comes of the first message, and the rest of the
+/// move.
 #[must_use]
 pub fn moved_call() -> Vec<String> {
     let description = "Run sleep 4";
@@ -1771,12 +1695,11 @@ pub fn moved_call() -> Vec<String> {
         tool_result(
             call,
             &format!(
-                "Command was moved to the background (ID: {TASK_ID}) so that a message that \
-                 arrived while it was running can reach you; it was not interrupted. Output is \
-                 being written to: /tmp/claude-1000/tasks/{TASK_ID}.output"
+                "Command was manually backgrounded by user with ID: {TASK_ID}. Output is being \
+                 written to: /tmp/claude-1000/tasks/{TASK_ID}.output. If it is still running \
+                 after 30m in the background, it will be stopped and you will be notified."
             ),
         ),
-        json!({"type": "result", "subtype": "success", "terminal_reason": "aborted_tools"}),
         command_lifecycle(MOVE_MESSAGE_ID, "started"),
         task_notification(
             call,

@@ -298,18 +298,20 @@ impl Shared {
     }
 
     /// Says that Claude Code dropped what the user sent with the id `id`, a message or a command,
-    /// before it took it up. A message the user asked back goes to the box instead, once Claude
-    /// Code answers the request.
+    /// while it waited, though nobody asked it back. Claude Code drops a waiting message only
+    /// when a client asks it back, or for an interrupt that asks it to, which claudio never
+    /// sends, so this shows only once Claude Code changes. A message the user asked back goes to
+    /// the box instead, once Claude Code answers the request.
+    ///
+    /// Read in Claude Code's bundle, in its description of `command_lifecycle`'s `cancelled`
     fn note_dropped(&mut self, id: &str) {
-        let is_asked_back =
-            (self.queue.iter()).any(|queued| queued.id == id && queued.back.is_some());
-        if is_asked_back {
+        if (self.queue.iter()).any(|queued| queued.id == id && queued.back.is_some()) {
             return;
         }
-        if let Some(text) = self.take_queued(id) {
+        let text = (self.take_queued(id))
+            .or_else(|| self.take_command(id).map(|command| format!("/{command}")));
+        if let Some(text) = text {
             self.output.show_dropped_message(&text);
-        } else if let Some(command) = self.take_command(id) {
-            self.output.show_dropped_message(&format!("/{command}"));
         }
     }
 

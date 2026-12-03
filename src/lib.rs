@@ -93,15 +93,16 @@ struct Shared {
     /// predicts from the conversation as it stands, so it lasts until the conversation moves on:
     /// a message the user sends, a turn of Claude's, or a clear.
     suggestion: Option<String>,
-    /// The messages the user sent while Claude worked that Claude has not read yet, oldest
-    /// first. The conversation shows each once Claude reads it, where Claude reads it.
+    /// The messages the user sent while Claude worked that Claude has not read yet and that no
+    /// key asked back, oldest first. The conversation shows each once Claude reads it, where
+    /// Claude reads it.
     queue: Vec<Queued>,
     /// The commands the user ran that Claude Code has not taken up yet. The conversation shows
     /// each once Claude Code takes it up, as for a message.
     sent_commands: Vec<SentCommand>,
-    /// The keys' requests to take queued messages back, in the order of the keys, until the box
-    /// gets their messages.
-    asked_back: VecDeque<AskedBack>,
+    /// What the keys asked Claude Code to take back, a key each, in the order of the keys, until
+    /// the box gets it.
+    taking_back: VecDeque<TakeBack>,
     /// What Claude Code took back out of its queue that the box has not taken yet, a key's worth
     /// each, in the order of the keys.
     withdrawn: Vec<Withdrawn>,
@@ -114,24 +115,20 @@ struct Shared {
 struct Queued {
     id: String,
     text: String,
-    /// How the message comes back to the box, none while nobody asked it back.
-    back: Option<Back>,
 }
 
-/// How a queued message comes back to the box.
-#[derive(Clone, Copy, PartialEq)]
-enum Back {
-    /// A key asked it back, and Claude Code has yet to answer.
-    Asked,
-    /// Claude Code took it back, and it waits to go to the box with the other messages of its
-    /// key, after those of the keys before.
-    Taken,
-}
-
-/// A key's request that Claude Code take the queued messages `ids` back into the box.
-struct AskedBack {
-    ids: Vec<String>,
+/// The queued messages that one key asked Claude Code to take back, oldest first. A message
+/// leaves it once Claude reads it, which Claude Code can tell before it answers the request.
+struct TakeBack {
     withdrawal: Withdrawal,
+    messages: Vec<AskedBack>,
+}
+
+/// A queued message that a key asked back, which waits for Claude Code's answer until
+/// `is_taken`.
+struct AskedBack {
+    message: Queued,
+    is_taken: bool,
 }
 
 /// A command of Claude Code's that the user ran, written without its `/`, by the id claudio sent
@@ -250,7 +247,6 @@ impl Shared {
         self.queue.push(Queued {
             id: id.to_string(),
             text: text.to_string(),
-            back: None,
         });
     }
 
@@ -261,15 +257,36 @@ impl Shared {
     /// notes the change, and the one that comes second sees the first. A plan can move a call again
     /// before Claude Code tells that the call moved, which does nothing.
     fn plan_way(&self) -> Option<MakeWay> {
-        self.queue.iter().find(|queued| queued.back.is_none())?;
+        self.queue.first()?;
         let calls = self.work.foreground_calls();
         (!calls.is_empty()).then_some(MakeWay { calls })
     }
 
-    /// Takes the message `id` out of the queue, and gives its text, when it waits there.
+    /// Takes the message `id` out of the queue, or out of the key that asked it back, and gives
+    /// its text, when it waits there.
     fn take_queued(&mut self, id: &str) -> Option<String> {
-        let index = self.queue.iter().position(|queued| queued.id == id)?;
-        Some(self.queue.remove(index).text)
+        if let Some(index) = self.queue.iter().position(|queued| queued.id == id) {
+            return Some(self.queue.remove(index).text);
+        }
+        self.take_asked_back(id).map(|message| message.text)
+    }
+
+    /// Takes the message `id` out of the key that asked it back, when it is there.
+    fn take_asked_back(&mut self, id: &str) -> Option<Queued> {
+        (self.taking_back.iter_mut()).find_map(|key| {
+            let index = key
+                .messages
+                .iter()
+                .position(|asked| asked.message.id == id)?;
+            Some(key.messages.remove(index).message)
+        })
+    }
+
+    /// The message `id` that a key asked back, until the box gets it.
+    fn asked_back(&mut self, id: &str) -> Option<&mut AskedBack> {
+        (self.taking_back.iter_mut())
+            .flat_map(|key| key.messages.iter_mut())
+            .find(|asked| asked.message.id == id)
     }
 
     /// Puts the command `id`, which the user ran, among those Claude Code has yet to take up.
@@ -292,6 +309,8 @@ impl Shared {
     fn note_read(&mut self, id: &str) {
         if let Some(text) = self.take_queued(id) {
             self.output.show_message(&text);
+            // Claude can read a message that a key asked back, before Claude Code answers
+            self.release_withdrawn();
         } else if let Some(command) = self.take_command(id) {
             self.output.show_command(&command);
         }
@@ -305,7 +324,7 @@ impl Shared {
     ///
     /// Read in Claude Code's bundle, in its description of `command_lifecycle`'s `cancelled`
     fn note_dropped(&mut self, id: &str) {
-        if (self.queue.iter()).any(|queued| queued.id == id && queued.back.is_some()) {
+        if self.asked_back(id).is_some() {
             return;
         }
         let text = (self.take_queued(id))
@@ -315,65 +334,62 @@ impl Shared {
         }
     }
 
-    /// Marks the messages `ids` as asked back by the key that `withdrawal` names.
+    /// Moves the queued messages `ids` out of the queue, into a take-back of the key that
+    /// `withdrawal` names.
     fn ask_back(&mut self, ids: &[String], withdrawal: Withdrawal) {
-        for queued in &mut self.queue {
-            if ids.contains(&queued.id) {
-                queued.back = Some(Back::Asked);
-            }
-        }
-        self.asked_back.push_back(AskedBack {
-            ids: ids.to_vec(),
+        let (asked, queue) = (std::mem::take(&mut self.queue).into_iter())
+            .partition(|queued| ids.contains(&queued.id));
+        self.queue = queue;
+        let messages = (asked.into_iter())
+            .map(|message| AskedBack {
+                message,
+                is_taken: false,
+            })
+            .collect();
+        self.taking_back.push_back(TakeBack {
             withdrawal,
+            messages,
         });
     }
 
     /// Notes that Claude Code took the message `id` back out of its queue.
     fn note_withdrawn(&mut self, id: &str) {
-        for queued in &mut self.queue {
-            if queued.id == id && queued.back == Some(Back::Asked) {
-                queued.back = Some(Back::Taken);
-            }
+        if let Some(asked) = self.asked_back(id) {
+            asked.is_taken = true;
         }
         self.release_withdrawn();
     }
 
-    /// Notes that Claude Code kept the message `id`, which Claude read before the request to take
-    /// it back, as the conversation showed, or which Claude Code keeps waiting, where it stays.
+    /// Notes that Claude Code kept the message `id`. Claude read it before the request to take
+    /// it back, as the conversation showed, or Claude Code keeps it waiting, as for a turn that
+    /// an interrupt stopped and that waits to run again, so it goes back to the queue.
+    ///
+    /// Ref: <https://unpkg.com/@anthropic-ai/claude-agent-sdk@0.3.325/sdk.d.ts>, on
+    /// `SDKControlCancelAsyncMessageRequest`, "a no-op [...] for the queued re-run of an
+    /// interrupted turn"
     fn note_kept(&mut self, id: &str) {
-        let mut is_queued = false;
-        for queued in &mut self.queue {
-            if queued.id == id {
-                queued.back = None;
-                is_queued = true;
-            }
-        }
-        if !is_queued {
-            self.is_withdrawal_late = true;
+        match self.take_asked_back(id) {
+            Some(message) => self.queue.push(message),
+            None => self.is_withdrawal_late = true,
         }
         self.release_withdrawn();
     }
 
-    /// Gives the box the messages each key took back, as one text in the queue's order, once
-    /// Claude Code answered about every message the key asked back, key by key in the order of
-    /// the keys. So the box shows the same however Claude Code orders or spaces its answers, and
-    /// one undo takes a key's messages out.
+    /// Gives the box the messages each key took back, as one text, oldest first, once Claude
+    /// Code answered about every message the key asked back, key by key in the order of the
+    /// keys, so one undo takes a key's messages out.
     fn release_withdrawn(&mut self) {
-        while let Some(key) = self.asked_back.pop_front() {
-            let is_waiting = (self.queue.iter())
-                .any(|queued| queued.back == Some(Back::Asked) && key.ids.contains(&queued.id));
-            if is_waiting {
-                self.asked_back.push_front(key);
+        while let Some(key) = self.taking_back.front() {
+            if key.messages.iter().any(|asked| !asked.is_taken) {
                 return;
             }
-            let (taken, rest): (Vec<Queued>, Vec<Queued>) = (std::mem::take(&mut self.queue))
-                .into_iter()
-                .partition(|queued| {
-                    queued.back == Some(Back::Taken) && key.ids.contains(&queued.id)
-                });
-            self.queue = rest;
-            if !taken.is_empty() {
-                let texts: Vec<String> = taken.into_iter().map(|queued| queued.text).collect();
+            let Some(key) = self.taking_back.pop_front() else {
+                return;
+            };
+            if !key.messages.is_empty() {
+                let texts: Vec<String> = (key.messages.into_iter())
+                    .map(|asked| asked.message.text)
+                    .collect();
                 self.withdrawn.push(Withdrawn {
                     text: texts.join("\n"),
                     withdrawal: key.withdrawal,
@@ -382,10 +398,9 @@ impl Shared {
         }
     }
 
-    /// The ids of the queued messages that nobody asked back yet, oldest first.
+    /// The ids of the queued messages that no key asked back, oldest first.
     fn queued_ids(&self) -> Vec<String> {
         (self.queue.iter())
-            .filter(|queued| queued.back.is_none())
             .map(|queued| queued.id.clone())
             .collect()
     }
@@ -601,7 +616,7 @@ fn run() -> Result<Exit, String> {
         suggestion: None,
         queue: Vec::new(),
         sent_commands: Vec::new(),
-        asked_back: VecDeque::new(),
+        taking_back: VecDeque::new(),
         withdrawn: Vec::new(),
         is_withdrawal_late: false,
     }));
@@ -949,7 +964,7 @@ mod tests {
             suggestion: None,
             queue: Vec::new(),
             sent_commands: Vec::new(),
-            asked_back: VecDeque::new(),
+            taking_back: VecDeque::new(),
             withdrawn: Vec::new(),
             is_withdrawal_late: false,
         }
@@ -959,7 +974,6 @@ mod tests {
         shared.queue.push(Queued {
             id: id.to_string(),
             text: text.to_string(),
-            back: None,
         });
     }
 

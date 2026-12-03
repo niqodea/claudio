@@ -2,7 +2,9 @@
 //! assumption, which `claudio claude check` runs against the Claude Code that claudio runs.
 //! A check's doc says what it assumes and how it was learned. The code that relies on it is the
 //! smallest item that does, a function, type or field of its own, so a link to the check stays
-//! true for as long as the item lives. Its doc links to the check with "Undocumented:", the only
+//! true for as long as the item lives. A check exists only for an assumption that such code
+//! relies on: a comment that tells of something claudio does not do, like an alternative it
+//! turned down, links to no check, since a check of it guards no code and costs a fake of it. Its doc links to the check with "Undocumented:", the only
 //! place claudio says "Undocumented", so a check that goes away breaks the link, and `lint`
 //! fails. The unit tests take what Claude Code writes from a check's
 //! fixture, which the check compares with what Claude Code writes, so they never drift apart.
@@ -101,7 +103,7 @@ impl Setup {
 }
 
 /// The checks, by setup.
-pub const CHECKS: [Check; 32] = [
+pub const CHECKS: [Check; 31] = [
     Check {
         name: "a slow permission check is told",
         setup: Setup::Hermetic(a_slow_permission_check_is_told),
@@ -129,10 +131,6 @@ pub const CHECKS: [Check; 32] = [
     Check {
         name: "a refused call is marked as the user's",
         setup: Setup::Hermetic(a_refused_call_is_marked_as_the_users),
-    },
-    Check {
-        name: "a message waits behind a question",
-        setup: Setup::Hermetic(a_message_waits_behind_a_question),
     },
     Check {
         name: "a command is told as it runs",
@@ -819,53 +817,6 @@ pub fn refused_calls() -> Vec<String> {
         json!({"type": "result", "subtype": "success"}),
     ];
     lines.iter().map(Value::to_string).collect()
-}
-
-/// The id of the message that a check sends while a question waits.
-pub const QUESTION_QUEUED_MESSAGE_ID: &str = "claudio-check-behind-question";
-
-/// Seen with Claude Code: a message sent while a question waits leaves the question waiting.
-/// The message waits in Claude Code's queue, and Claude reads it once the question is answered,
-/// after the call's result, in the same turn.
-pub(crate) fn a_message_waits_behind_a_question(fake: &Hermetic) -> Result<(), String> {
-    let lines = fake.run_asking(|run| {
-        run.send_message(REFUSED_CALL_MESSAGE)?;
-        let mut lines = run.read_until(|line| line["type"] == "control_request")?;
-        let request = lines.last().map_or_default(Value::to_string);
-        let Some(Event::Ask(ask)) = protocol::read_events(&request)?.pop() else {
-            return Err(format!("Claude Code asked no question: {request}"));
-        };
-        run.send(&protocol::Command::Message {
-            id: QUESTION_QUEUED_MESSAGE_ID,
-            text: REPLY_OK_MESSAGE,
-        })?;
-        let refusal = protocol::Answer::Explain {
-            reason: "not now".to_string(),
-        };
-        run.send(&protocol::Command::Answer(&ask, refusal))?;
-        lines.extend(run.read_until(is_turn_end)?);
-        Ok(lines)
-    })?;
-    compare(
-        &["message read", "tool result", "turn end"],
-        &lines,
-        &message_behind_question(),
-    )
-}
-
-/// What Claude Code writes for a message sent while a question waits, and the question's
-/// refusal with a reason, without the turn's other lines.
-#[must_use]
-pub fn message_behind_question() -> Vec<String> {
-    let mut result = tool_result("toolu_explained", "The user refused this tool use.");
-    result["message"]["content"][0]["is_error"] = json!(true);
-    result["tool_result_meta"] = json!([{"id": "toolu_explained", "non_execution_kind": "permission-rule", "permission_decision": {"decision": "reject", "source": "user_reject"}}]);
-    vec![
-        lifecycle(CHECK_MESSAGE_ID, "started"),
-        result.to_string(),
-        lifecycle(QUESTION_QUEUED_MESSAGE_ID, "started"),
-        json!({"type": "result", "subtype": "success"}).to_string(),
-    ]
 }
 
 /// The id of the `/clear` that a check sends.

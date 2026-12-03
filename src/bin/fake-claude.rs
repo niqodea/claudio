@@ -89,7 +89,6 @@ fn main() {
         held: None,
         slow: None,
         behind_call: Vec::new(),
-        behind_question: Vec::new(),
     };
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -128,8 +127,6 @@ struct Fake {
     slow: Option<(SlowQueue, JoinHandle<()>)>,
     /// The ids of the messages that wait behind a call in the foreground, until it moves.
     behind_call: Vec<String>,
-    /// The messages that wait for the answers of the turn that asks.
-    behind_question: Vec<Value>,
 }
 
 /// The messages that wait for the slow reply's turn to end, none once it ended.
@@ -189,11 +186,7 @@ impl Fake {
             return;
         }
         self.note_answer(message);
-        if message["type"] != "user"
-            || self.queue(message)
-            || self.wait_behind_question(message)
-            || self.wait_behind_call(message)
-        {
+        if message["type"] != "user" || self.queue(message) || self.wait_behind_call(message) {
             return;
         }
         let text = message["message"]["content"].as_str().unwrap_or_default();
@@ -387,35 +380,12 @@ impl Fake {
         if self.asks_waiting > 0 {
             return;
         }
-        let waiting = std::mem::take(&mut self.behind_question);
         if std::mem::take(&mut self.is_turn_aborted) {
             send(&json!({"type": "result", "subtype": "error_during_execution", "terminal_reason": "aborted_tools"}).to_string());
             self.state("idle");
-            for message in &waiting {
-                self.answer(message);
-            }
             return;
         }
-        for message in &waiting {
-            let id = message["uuid"].as_str().unwrap_or_default();
-            send(&contract::lifecycle(id, "started"));
-        }
-        if !waiting.is_empty() {
-            send(&text_line("ok"));
-        }
         self.end_turn();
-    }
-
-    /// Keeps the message waiting while a question waits, and gives whether it did. Claude reads
-    /// it once the question is answered, in the same turn, as Claude Code does.
-    fn wait_behind_question(&mut self, message: &Value) -> bool {
-        if self.asks_waiting == 0 {
-            return false;
-        }
-        let id = message["uuid"].as_str().unwrap_or_default();
-        send(&contract::lifecycle(id, "queued"));
-        self.behind_question.push(message.clone());
-        true
     }
 
     /// Keeps the message waiting while a call waits in the foreground, and gives whether it did.

@@ -336,8 +336,8 @@ When Claude Code drops a queued message before Claude reads it, the conversation
 
 ### Background tasks
 
-A message you send while Claude waits for a call moves the call to the background, where it goes on, and Claude reads your message at once. So does a message that waits in the queue when Claude starts a call.
-With background tasks turned off, as `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` does, the call stays, your message waits for it to end, and the conversation says why.
+A message you send while Claude waits for a call moves the call to the background, where it goes on, and Claude reads your message in the same turn: at once for a subagent, and within a second for a command. So does a message that waits in the queue when Claude starts a call.
+With background tasks turned off, as `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` does, the call stays, and your message waits for it to end.
 
 A task in the background keeps its call's tag to the end.
 A background task's result says `◌ #00 Bash: running in background`, and a line says how it ended, like `✓ #00 Bash: completed`.

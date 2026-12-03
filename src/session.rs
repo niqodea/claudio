@@ -22,12 +22,29 @@ use crate::termination::Termination;
 use crate::{Shared, Withdrawal, lock};
 
 /// How to make way for a message that waits behind calls that run in the foreground: move the
-/// `calls` to the background, where they go on, and once Claude Code accepts every move, have
-/// Claude read the queue from the message on, as Claude Code's own send-now key does. Claude Code alone moves only some kinds of task, and stops the turn with the others,
-/// subagents among them, so the moves go first. A refused move leaves the message in the
-/// queue, which Claude reads once the calls end.
+/// `calls` to the background, where they go on. Claude Code then gives each call a result that
+/// says it moved, and Claude reads the message beside that result, in the same turn. A
+/// subagent's call gets its result at once, and a command's within a second, as the Bash tool
+/// looks for a move once a second.
 ///
-/// Undocumented: [`crate::contract::a_call_moved_by_its_id_makes_way_for_send_now`]
+/// claudio sends no send now, the `interrupt` with `send_now: true` of Claude Code's send-now
+/// key, though send now can move the calls too. The SDK's types leave send now out, and two of
+/// Anthropic's feature flags, `tengu_velvet_panda` and `tengu_bubbly_meteor`, which Claude Code
+/// fetches for each account, change what it does:
+/// - With both on, send now moves the calls itself, and waits up to 1.6 seconds for their
+///   results. For a call it did not move, like one claudio moved, it waits only 0.4 seconds,
+///   then ends the turn, and Claude reads the message in a turn of its own.
+/// - With either off, send now ends the turn and stops its calls, a command and a subagent
+///   alike.
+///
+/// Read in Claude Code's bundle, and seen with the flags on and off. A move by itself keeps
+/// the calls and the turn either way.
+///
+/// Ref: <https://unpkg.com/@anthropic-ai/claude-agent-sdk@0.3.325/sdk.d.ts>, whose
+/// `SDKControlInterruptRequest` has no `send_now`
+///
+/// Undocumented: [`crate::contract::a_call_moved_to_the_background_is_told`], for a command, and
+/// [`crate::contract::a_subagent_moved_by_its_call_goes_on`], for a subagent
 pub struct MakeWay {
     pub calls: Vec<String>,
 }
@@ -52,9 +69,6 @@ pub enum Input {
     HeldClear,
     /// A message waits behind calls that run in the foreground, which the plan moves.
     MakeWay(MakeWay),
-    /// Claude Code moved the calls that the message with this id waited behind, so Claude can
-    /// read it now.
-    SendNow(String),
     /// A turn ended, which can be a command, like `/effort` or `/clear`.
     TurnEnded,
     /// Claude Code ended.
@@ -150,14 +164,6 @@ impl<'a> Conversation<'a> {
                 }
                 Some(Input::MakeWay(plan)) => {
                     self.make_way(&plan)?;
-                    continue;
-                }
-                Some(Input::SendNow(message_id)) => {
-                    let request_id = self.next_request_id();
-                    self.send(&Command::SendNow {
-                        request_id,
-                        message_id: &message_id,
-                    })?;
                     continue;
                 }
                 // Claude Code answers these from what it holds, with no request to the API. A
@@ -415,9 +421,7 @@ impl<'a> Conversation<'a> {
         }
     }
 
-    /// Sends the moves of `plan`, which send now follows as [`MakeWay`] says. Send now cancels a
-    /// question that waits, and claudio keeps a cancelled question, so callers refuse every
-    /// waiting question first.
+    /// Sends the moves of `plan`.
     fn make_way(&mut self, plan: &MakeWay) -> Result<(), String> {
         for command in plan.moves() {
             self.send(&command)?;
@@ -491,7 +495,6 @@ impl Ending<'_> {
                     | Input::Incompatible(_)
                     | Input::HeldClear
                     | Input::MakeWay(_)
-                    | Input::SendNow(_)
                     | Input::TurnEnded,
                 )
                 | None => {}

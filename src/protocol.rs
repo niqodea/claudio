@@ -117,12 +117,8 @@ pub enum Event {
     /// Claude Code kept the message with this id, which claudio asked to take back, since Claude
     /// read it already.
     MessageKept(String),
-    /// Claude Code answered the move of the call `call` to the background: it moved the call, or
-    /// it found no task of the call to move, or it refused, for the reason `refusal`.
-    Moved {
-        call: String,
-        refusal: Option<String>,
-    },
+    /// Claude Code refused to move a call to the background, for this reason.
+    MoveRefused(String),
     /// The end of a turn.
     TurnEnd(TurnEnd),
     /// What Claude Code predicts the user sends next, after a turn.
@@ -287,11 +283,7 @@ impl ToolUse {
 /// How a turn ended, as Claude Code tells it.
 #[derive(Debug, PartialEq)]
 pub enum TurnEnd {
-    /// The turn ended with its work done, which Claude Code tells as a success. A turn that send
-    /// now ended early, for Claude to read a message, is one: its calls go on in the background,
-    /// and Claude Code tells the abort only as the success's `terminal_reason`.
-    ///
-    /// Undocumented: [`crate::contract::a_call_moved_to_the_background_is_told`]
+    /// The turn ended with its work done, which Claude Code tells as a success.
     Done,
     /// An abort ended the turn before its work was done, like the user's stop or refusal, which
     /// Claude Code tells as a failure, and its own terminal shows as stopped.
@@ -431,26 +423,6 @@ pub enum Command<'a> {
     Background {
         tool_use_id: &'a str,
     },
-    /// Has Claude read at once the message with this id, which Claude Code already holds, as the
-    /// send-now key of Claude Code's terminal does: the running turn ends, and Claude reads the
-    /// message in a turn of its own. A turn whose calls went to the background first ends as a
-    /// success. It does nothing when no turn runs or the running turn already took the message
-    /// in, so it never stops the turn that answers the message.
-    ///
-    /// Claude Code also makes way for a message sent with `priority: "now"`, which `SDKUserMessage`
-    /// in `sdk.d.ts` lists with no word on what it does. Tried once, with a command that runs in
-    /// the foreground, the command moved to the background, and Claude read the message in the
-    /// same turn. claudio sends send now instead, which Claude Code announces in its init, while
-    /// it announces no effect of the priority.
-    ///
-    /// Undocumented: [`crate::contract::send_now_is_announced`], for its fields,
-    /// [`crate::contract::a_call_moved_to_the_background_is_told`], for the turn's end, and
-    /// [`crate::contract::a_late_send_now_leaves_the_turn_alone`], for a message Claude reads
-    /// already
-    SendNow {
-        request_id: String,
-        message_id: &'a str,
-    },
     /// Takes the message with this id back out of Claude Code's queue, which answers whether it
     /// did: not once Claude read the message. The request's id carries the message's, so the
     /// answer names the message.
@@ -531,13 +503,6 @@ impl Command<'_> {
             Command::Background { tool_use_id } => control_request(
                 &format!("{MOVE_REQUEST_PREFIX}{tool_use_id}"),
                 &json!({"subtype": "background_tasks", "tool_use_id": tool_use_id}),
-            ),
-            Command::SendNow {
-                request_id,
-                message_id,
-            } => control_request(
-                request_id,
-                &json!({"subtype": "interrupt", "send_now": true, "message_uuid": message_id}),
             ),
             Command::Withdraw { message_id } => control_request(
                 &format!("{WITHDRAW_REQUEST_PREFIX}{message_id}"),
@@ -686,10 +651,7 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
         ))]),
         Message::ControlResponse {
             response: Reply::Error { request_id, error },
-        } if request_id.starts_with(MOVE_REQUEST_PREFIX) => Shown(vec![Event::Moved {
-            call: request_id[MOVE_REQUEST_PREFIX.len()..].to_string(),
-            refusal: Some(error),
-        }]),
+        } if request_id.starts_with(MOVE_REQUEST_PREFIX) => Shown(vec![Event::MoveRefused(error)]),
         Message::ControlResponse {
             response: Reply::Error { request_id, error },
         } => return Err(format!("Claude Code refused request {request_id}: {error}")),
@@ -1046,13 +1008,7 @@ fn read_response(request_id: &str, response: Option<Value>) -> Result<Vec<Event>
         _ if let Some(id) = request_id.strip_prefix(WITHDRAW_REQUEST_PREFIX) => {
             read_withdrawal(id, response)
         }
-        _ if let Some(call) = request_id.strip_prefix(MOVE_REQUEST_PREFIX) => {
-            Ok(vec![Event::Moved {
-                call: call.to_string(),
-                refusal: None,
-            }])
-        }
-        // The other requests sent are interrupts, send now and stops of tasks,
+        // The other requests sent are interrupts, moves to the background and stops of tasks,
         // whose success needs no word, and asks for the plan's usage, whose answer can hold an old
         // share with nothing to tell so
         _ => Ok(vec![]),

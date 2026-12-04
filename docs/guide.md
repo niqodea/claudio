@@ -300,7 +300,8 @@ The input shows each field after a sign:
 
 A call that Claude Code deems dangerous opens on `n`, as Claude Code's own prompt does.
 On such a call, the option to allow reads `allow (dangerous)`, in orange, and asks for a second Enter.
-The conversation shows each decision with the call's tag, like `allowed #01 Bash: Run the tests`.
+The conversation shows a call you allow with the call's tag, like `allowed #01 Bash: Run the tests`.
+A call you refuse fails, and its line shows what Claude Code tells Claude, with your words if you gave any.
 
 ## The conversation
 

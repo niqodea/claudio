@@ -373,28 +373,14 @@ impl<'a> Conversation<'a> {
         Ok(Some(Ending { session, claude }))
     }
 
-    /// Tells Claude Code the answer to what it asked. A plan or a permission adds the decision
-    /// to the conversation, which a call's questions do with their answers.
+    /// Tells Claude Code the answer to what it asked. Allowing a plan or a permission adds the
+    /// decision to the conversation, which a call's questions do with their answers.
     fn reply(&mut self, ask: &Ask, answer: Answer) -> Result<(), String> {
-        let mut guard = lock(&self.session.shared);
-        let shared = &mut *guard;
-        let (output, work) = (&mut shared.output, &shared.work);
-        let is_decision = !matches!(ask.kind, AskKind::Questions(_));
-        match &answer {
-            Answer::Deny => {
-                if is_decision {
-                    output.show_decision(work, ask, "refused", None);
-                }
-            }
-            Answer::Explain { reason } => {
-                output.show_decision(work, ask, "refused", Some(reason));
-            }
-            Answer::Allow { .. } if is_decision => {
-                output.show_decision(work, ask, "allowed", None);
-            }
-            Answer::Allow { .. } => {}
+        if matches!(answer, Answer::Allow { .. }) && !matches!(ask.kind, AskKind::Questions(_)) {
+            let mut guard = lock(&self.session.shared);
+            let shared = &mut *guard;
+            shared.output.show_allowed(&shared.work, ask);
         }
-        drop(guard);
         self.send(&Command::Answer(ask, answer))
     }
 

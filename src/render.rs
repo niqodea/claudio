@@ -312,23 +312,20 @@ impl Output {
         self.push(answer_label(question).with(text).on(YOURS));
     }
 
-    /// Shows the user's decision on a tool use that Claude Code asked about, like `allowed #01
+    /// Shows that the user allowed a tool use that Claude Code asked about, like `allowed #01
     /// Bash: Run the tests`, which names the call by its tag, and by its summary, since the call's
-    /// line can be far above. The user's `reason`
-    /// follows, when they gave one.
-    pub fn show_decision(&mut self, work: &Work, ask: &Ask, decision: &str, reason: Option<&str>) {
+    /// line can be far above. A refusal shows as the call's result instead, which Claude Code
+    /// reports, with the user's reason when they gave one.
+    pub fn show_allowed(&mut self, work: &Work, ask: &Ask) {
         let tag =
             (work.call(&ask.tool_use_id)).map_or_else(String::new, |call| format!("{} ", call.tag));
         let summary = summarize(&ask.tool_name, &ask.input);
         let first = summary.text.lines().next().unwrap_or_default();
         let line = format!(
-            "{decision} {}",
+            "allowed {}",
             part(&format!("{tag}{}", ask.tool_name), first)
         );
         self.push_noisy(&Line::from(line), Some(YOURS));
-        if let Some(reason) = reason {
-            self.show_answer("reason", reason);
-        }
     }
 
     pub fn note_state(&mut self, state: State) {
@@ -533,9 +530,7 @@ impl Output {
             }
             return;
         }
-        // A call the user refused or stopped fails with Claude Code's message to Claude, which
-        // repeats the refusal that the conversation shows, or the turn's end, `stopped`
-        if self.hidden_results.remove(&result.tool_use_id) || result.is_rejected {
+        if self.hidden_results.remove(&result.tool_use_id) {
             return;
         }
         self.begin(Section::Tools);
@@ -1445,22 +1440,21 @@ mod tests {
             tool_use_id: id.to_string(),
             text: Some(text.to_string()),
             is_error: false,
-            is_rejected: false,
             subagent: None,
         }
     }
 
     #[test]
-    fn the_result_of_a_call_the_user_stopped_hides() {
+    fn a_call_the_user_stopped_shows_its_result() {
         let mut output = output_after_message();
         output.show_tool_use(&read_call("1", "a.txt"));
         output.take_lines();
         output.show_tool_result(&ToolResult {
             is_error: true,
-            is_rejected: true,
             ..result("1", "The user doesn't want to proceed with this tool use.")
         });
-        assert_eq!(output.take_lines(), Vec::<Line>::new());
+        let stopped = "#00 Read: The user doesn't want to proceed with this tool use.";
+        assert!(output.take_lines().contains(&outcome_line("✗", stopped)));
     }
 
     #[test]

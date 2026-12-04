@@ -300,13 +300,6 @@ pub struct ToolResult {
     /// None when the result holds content but no text, like references to tools.
     pub text: Option<String>,
     pub is_error: bool,
-    /// Whether the user refused the call or stopped it as it ran, as Claude Code marks it:
-    /// `user-rejected` for a stop or a refusal without a reason, and a rejection whose source is
-    /// the user for a refusal with one.
-    ///
-    /// Undocumented: [`crate::contract::a_stopped_call_gets_its_result`],
-    /// [`crate::contract::a_refused_call_is_marked_as_the_users`]
-    pub is_rejected: bool,
     /// The subagent whose call the result answers, none for Claude's own call.
     pub subagent: Option<SubagentId>,
 }
@@ -624,11 +617,9 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
             message,
             agent_id,
             is_replay: false,
-            tool_result_meta,
         } => Shown(read_user(
             message,
             agent_id.map(SubagentId::new).as_ref(),
-            &tool_result_meta,
             line,
         )),
         Message::ControlRequest {
@@ -766,12 +757,7 @@ fn read_assistant(
 
 /// The events of the tool results a user message carries, those of `subagent` when it is some,
 /// from `line`.
-fn read_user(
-    message: Body,
-    subagent: Option<&SubagentId>,
-    meta: &[ToolResultMeta],
-    line: &str,
-) -> Vec<Event> {
+fn read_user(message: Body, subagent: Option<&SubagentId>, line: &str) -> Vec<Event> {
     (message.content.into_blocks().into_iter().enumerate())
         .flat_map(|(index, block)| match block {
             Block::ToolResult {
@@ -781,17 +767,10 @@ fn read_user(
             } => {
                 let (text, unknown_block) =
                     content.map_or((Some(String::new()), None), ResultContent::into_text);
-                let is_rejected = meta.iter().any(|meta| {
-                    meta.id == tool_use_id
-                        && (meta.non_execution_kind.as_deref() == Some("user-rejected")
-                            || (meta.permission_decision.as_ref())
-                                .is_some_and(|decision| decision.source == "user_reject"))
-                });
                 let result = Shown(vec![Event::ToolResult(ToolResult {
                     tool_use_id,
                     text,
                     is_error,
-                    is_rejected,
                     subagent: subagent.cloned(),
                 })]);
                 let unknown_block = unknown_block.map(|inner| {
@@ -1227,8 +1206,6 @@ enum Message {
         /// output after `/compact`.
         #[serde(rename = "isReplay", default)]
         is_replay: bool,
-        #[serde(default)]
-        tool_result_meta: Vec<ToolResultMeta>,
     },
     ControlRequest {
         request_id: String,
@@ -1536,20 +1513,6 @@ impl From<ApiUsage> for Usage {
         });
         Usage { tokens, cache_ttl }
     }
-}
-
-/// What Claude Code tells of the results of a user message's calls, by the call's id: why the
-/// call did not run, when it did not, and who decided on its permission, when someone did.
-#[derive(Deserialize)]
-struct ToolResultMeta {
-    id: String,
-    non_execution_kind: Option<String>,
-    permission_decision: Option<PermissionDecision>,
-}
-
-#[derive(Deserialize)]
-struct PermissionDecision {
-    source: String,
 }
 
 #[derive(Deserialize)]

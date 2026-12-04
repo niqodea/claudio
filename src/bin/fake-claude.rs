@@ -823,26 +823,24 @@ fn ask_refused(message: &Value) -> Value {
     })
 }
 
-/// The result of the call that the refusal `answer` refused, with the mark Claude Code gives
-/// it: `user-rejected` for a refusal that ends the turn, and the user as the source of the
-/// rejection for one with a reason.
+/// The result of the call that the refusal `answer` refused, as Claude Code gives it: the
+/// refusal's message for one that lets the turn go on, else the result of a stopped call.
 fn refused_result(answer: &Value) -> String {
     let call = &answer["toolUseID"];
-    let meta = if answer["interrupt"] == true {
-        json!({"id": call, "non_execution_kind": "user-rejected"})
+    let text = if answer["interrupt"] == true {
+        json!(contract::STOPPED_RESULT)
     } else {
-        json!({"id": call, "non_execution_kind": "permission-rule", "permission_decision": {"decision": "reject", "source": "user_reject"}})
+        answer["message"].clone()
     };
     json!({
         "type": "user",
         "message": {"content": [{
             "type": "tool_result",
             "tool_use_id": call,
-            "content": answer["message"],
+            "content": text,
             "is_error": true,
         }]},
         "parent_tool_use_id": null,
-        "tool_result_meta": [meta],
     })
     .to_string()
 }

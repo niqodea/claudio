@@ -53,6 +53,10 @@ Most need nothing, and give the same result everywhere:
 | against Vim | the comparison of the vi keys in `src/vi.rs` | Vim 9.1.1780 or later | `cargo test --features vim` |
 | contract | `src/contract.rs` | the Claude Code that claudio runs | `claudio claude check` |
 
+A test goes in the first kind of the table that can fail on what it checks, as the book advises the smallest test that will do.
+A test in a terminal checks only what a terminal alone shows, like a resize, keys typed before claudio starts, or a signal.
+A bug that only a larger kind seems able to catch is a sign that the fix is not yet where the cause is: logic that a key reaches belongs in a unit test of the code that holds the state.
+
 `./install-test-deps` installs tmux and Vim into `test-deps`, which git ignores.
 It builds Vim from source, which needs a C compiler and ncurses.
 Then run every test but the contract checks with those programs first on `PATH`:

@@ -2411,11 +2411,11 @@ fn describe_work(output: &Output, work: &Work, queued: usize) -> Option<String> 
             Some(format!("checking {}", work.name_call(&tool, &call)))
         }
     }?;
-    let pops = Hint::new(SessionKey::Pop.key(), "pops");
+    let takes_back = Hint::new(SessionKey::Pop.key(), "takes back");
     Some(if queued == 0 {
         doing
     } else {
-        parts(&[doing, format!("{queued} queued"), pops.to_string()])
+        parts(&[doing, format!("{queued} queued"), takes_back.to_string()])
     })
 }
 
@@ -2439,7 +2439,7 @@ mod tests {
         assert_eq!(describe_work(&output, &work, 0).as_deref(), Some("working"));
         assert_eq!(
             describe_work(&output, &work, 2).as_deref(),
-            Some("working · 2 queued · Ctrl+Q pops")
+            Some("working · 2 queued · Ctrl+Q takes back")
         );
     }
 

@@ -333,7 +333,7 @@ Only the subagents that Claude starts show, since Claude Code does not report th
 
 The conversation shows a message you send once Claude reads it, as Claude Code tells it: at once while Claude is idle.
 A message you send while Claude thinks or writes waits in Claude Code's queue, and Claude reads it beside the next call's result, or after the turn ends.
-While messages wait, the label row counts them, like `2 queued · Ctrl+Q pops`.
+While messages wait, the label row counts them, like `2 queued · Ctrl+Q takes back`.
 
 Ctrl+Q takes the newest queued message back into the box, on the lines above your text, with the cursor after it in insert mode.
 Each press takes back the next newest, so the box keeps the messages in the order you sent them.

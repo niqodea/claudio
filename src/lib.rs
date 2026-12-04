@@ -448,7 +448,6 @@ impl Shared {
             Event::MessageDropped(id) => self.note_dropped(&id),
             Event::MessageWithdrawn(id) => self.note_withdrawn(&id),
             Event::MessageKept(id) => self.note_kept(&id),
-            Event::MoveRefused(reason) => self.output.show_unmoved(&reason),
             Event::TurnEnd(end) => {
                 self.output.show_turn_end(&end);
                 forward(Input::TurnEnded);
@@ -1041,19 +1040,6 @@ mod tests {
         // A message the user asked back is on its way to the box
         shared.ask_back(&["m".to_string()], Withdrawal::Pop);
         assert_eq!(note_all(&mut shared, started()), 0);
-    }
-
-    #[test]
-    fn a_refused_move_leaves_the_message_in_the_queue_and_says_why() {
-        let mut shared = shared();
-        queue(&mut shared, "m", "hello");
-        let refusal = "Background tasks are disabled in this session.";
-        note_all(&mut shared, vec![Event::MoveRefused(refusal.to_string())]);
-        assert_eq!(shared.queued_ids(), ["m"]);
-        let lines: Vec<String> = (shared.output.take_lines().iter())
-            .map(text::Line::text)
-            .collect();
-        assert!(lines.iter().any(|line| line.contains(refusal)));
     }
 
     #[test]

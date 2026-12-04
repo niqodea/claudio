@@ -117,8 +117,6 @@ pub enum Event {
     /// Claude Code kept the message with this id, which claudio asked to take back, since Claude
     /// read it already.
     MessageKept(String),
-    /// Claude Code refused to move a call to the background, for this reason.
-    MoveRefused(String),
     /// The end of a turn.
     TurnEnd(TurnEnd),
     /// What Claude Code predicts the user sends next, after a turn.
@@ -424,7 +422,9 @@ pub enum Command<'a> {
     /// Moves the task of the call `tool_use_id` to the background, and leaves the tasks of other
     /// calls as they are, a subagent's own calls among them. Claude Code answers with success
     /// for a call with no task that runs in the foreground too, and refuses the request in a
-    /// session whose background tasks are turned off.
+    /// session whose background tasks are turned off. claudio moves only a call whose task Claude
+    /// Code reported, and such a session reports none, as seen with Claude Code, so a refusal
+    /// ends the session, as any refused request does.
     ///
     /// Ref: <https://code.claude.com/docs/en/agent-sdk/typescript>, on `backgroundTasks()`,
     /// which gives `false` when "the `toolUseId` you passed matched no foreground task", and "If
@@ -660,9 +660,6 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
         } if request_id == CONTEXT_REQUEST_ID => Shown(vec![Event::Incompatible(format!(
             "Claude Code refused the context's usage: {error}"
         ))]),
-        Message::ControlResponse {
-            response: Reply::Error { request_id, error },
-        } if request_id.starts_with(MOVE_REQUEST_PREFIX) => Shown(vec![Event::MoveRefused(error)]),
         Message::ControlResponse {
             response: Reply::Error { request_id, error },
         } => return Err(format!("Claude Code refused request {request_id}: {error}")),

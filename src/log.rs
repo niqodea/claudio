@@ -338,6 +338,7 @@ fn describe_input(input: &Input) -> Value {
             "tool_use_id": ask.tool_use_id,
         }),
         Input::Unsupported { subtype, .. } => json!({"input": "unsupported", "subtype": subtype}),
+        Input::Withdrawn(request_id) => json!({"input": "withdrawn", "request_id": request_id}),
         Input::HeldClear => json!({"input": "held_clear"}),
         Input::MakeWay(_) => json!({"input": "make_way"}),
         Input::TurnEnded => json!({"input": "turn_ended"}),

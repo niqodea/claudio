@@ -301,6 +301,12 @@ The input shows each field after a sign:
 A call that Claude Code deems dangerous opens on `n`, as Claude Code's own prompt does.
 On such a call, the option to allow reads `allow (dangerous)`, in orange, and asks for a second Enter.
 The conversation shows a call you allow with the call's tag, like `allowed #01 Bash: Run the tests`.
+A request Claude Code stops waiting for, like one that another client answered through Remote Control, stays where it is, so nothing moves under your keys.
+Its title says `withdrawn`, its key on the label row turns orange, and the rest goes grey, since its options answer nothing.
+What you picked and wrote on it stays, and Ctrl+C removes the request, with a second press when it holds your answers.
+Enter drafts a message from your answers instead. It waits for a second press, since the request can go just as you press Enter for the question, and then opens the review of your answers, a plan's or a permission's reason too.
+There Space unticks the ones to leave out, and Enter puts the rest in the box, a line each, like `Code style › Arrow function`, above what the box already holds, as one change that `u` takes out.
+The conversation shows `withdrawn #01 Bash: Run the tests`.
 A call you refuse fails, and its line shows what Claude Code tells Claude, with your words if you gave any.
 
 ## The conversation

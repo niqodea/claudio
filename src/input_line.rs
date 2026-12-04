@@ -36,8 +36,8 @@ use crate::context::COLD_COLOR;
 use crate::cut::{self, ScreenRow, Whole, cut, cut_before_hidden, cut_path};
 use crate::keys::{
     self, Action, Answering, BLOCK_ROWS, Confirmed, Effect, Ending, Field, Gate, Mark, OnEnding,
-    OnMessage, OnQuestion, PREVIEWED_QUESTION_ROWS, Phase, Reading, SessionKey, TextKey, Tone,
-    View, Wait, Writing,
+    OnMessage, OnQuestion, PREVIEWED_QUESTION_ROWS, Phase, Reading, SessionKey, Standing, TextKey,
+    Tone, View, Wait, Withdrawn, Writing,
 };
 use crate::label::{KeyState, MainLabel, Progress, QuestionLabel};
 use crate::limits::{Level, limit_level};
@@ -48,7 +48,7 @@ use crate::render::{Output, Status};
 use crate::status;
 use crate::style::{
     ATTENTION, AWAITS_YOU, DONE_OR_ADDED, FAILED_OR_REMOVED, MARK, PLAIN, STRONG, SUBDUED,
-    SUBDUED_ON_BAR, YOURS,
+    SUBDUED_ON_BAR, Style, YOURS,
 };
 use crate::terminal::{Events, QuietTerminal, Settings, run_in_terminal};
 use crate::text::{Line, Span, Text};
@@ -309,18 +309,16 @@ impl InputLine {
         })
     }
 
-    /// Reads a message, starting from `draft`, while `waiting` requests of Claude's wait, the
-    /// oldest of them `asking`, and the conversation goes on above it.
+    /// Reads a message, starting from `draft`, while `waiting` requests of Claude's wait, with
+    /// `asking` what the label row says of them and how many more the question view holds, and
+    /// the conversation goes on above it.
     pub fn read(
         &mut self,
         waiting: usize,
-        asking: Option<String>,
+        asking: Option<(String, usize)>,
         draft: &str,
     ) -> Result<Outcome<String, OnMessage>, String> {
-        self.asking = asking.map(|text| Asking {
-            text,
-            more: waiting.saturating_sub(1),
-        });
+        self.asking = asking.map(|(text, more)| Asking { text, more });
         self.read_text(&Writing { waiting }, draft)
     }
 
@@ -357,8 +355,9 @@ impl InputLine {
     ) -> Result<Outcome<Draft, OnQuestion>, String> {
         self.editor.cancel();
         self.editor.replace(&draft.text);
-        // The box waits in normal mode while the cursor is on the list
-        if draft.pick.cursor != Cursor::Writing {
+        // The box waits in normal mode while the cursor is on the list, and on a withdrawn
+        // request, whose box takes no keys
+        if draft.pick.cursor != Cursor::Writing || is_inert(&view) {
             self.editor.press(&escape());
         }
         self.pick = draft.pick;
@@ -710,6 +709,26 @@ impl InputLine {
         action: Action,
     ) -> Option<picker::Effect> {
         let choices = view.choices.len();
+        // A withdrawn request answers nothing: Enter takes what the user picked and wrote on it
+        // toward the box, and only the keys that move among the questions and the requests act
+        if is_inert(view) {
+            return match action {
+                Action::Send if view.withdrawn == Some(Withdrawn::Empty) => {
+                    Some(picker::Effect::Stay)
+                }
+                Action::Send => Some(picker::Effect::Submit),
+                Action::Edit => {
+                    let before = self.pick.clone();
+                    let effect = (self.pick).press(key, &view.choices, view.form, self.input());
+                    self.pick = before;
+                    Some(match effect {
+                        picker::Effect::Go(_) | picker::Effect::Back => effect,
+                        _ => picker::Effect::Stay,
+                    })
+                }
+                _ => None,
+            };
+        }
         match action {
             Action::Send | Action::Edit if view.is_submitted => Some(Pick::press_submitted(key)),
             Action::Send | Action::Edit => {
@@ -766,7 +785,12 @@ impl InputLine {
         key: &KeyEvent,
         before: Pick,
     ) -> Option<Outcome<(), OnQuestion>> {
-        let submit = if view.is_submitted || view.form == Form::Review {
+        let submit = if view.withdrawn == Some(Withdrawn::Holding) {
+            OnQuestion::Submit {
+                risk: Some("drafts a message from your answers".to_string()),
+                leaves_out_own: false,
+            }
+        } else if view.is_submitted || view.form == Form::Review {
             OnQuestion::Submit {
                 risk: None,
                 leaves_out_own: false,
@@ -817,7 +841,7 @@ impl InputLine {
             _ => None,
         };
         if let Some(view) = &view
-            && (view.is_submitted || view.form == Form::Review)
+            && (view.is_submitted || view.form == Form::Review || view.withdrawn.is_some())
         {
             return;
         }
@@ -1302,6 +1326,12 @@ impl InputLine {
         put!(out, CLEAR_SCREEN);
         let columns = self.columns();
         let mut fields = view.fields.clone();
+        // A withdrawn request is grey, except for the title's mark, since nothing on it answers
+        if is_inert(view) {
+            for field in &mut fields {
+                field.tone = Tone::Note;
+            }
+        }
         if let Some(preview) = picker::preview(&view.choices, &self.pick) {
             fields.push(Field {
                 mark: Mark::Quote(preview.key),
@@ -1314,6 +1344,7 @@ impl InputLine {
         let place = request_place(view);
         let title = Title {
             kind: &view.title,
+            is_withdrawn: view.withdrawn.is_some(),
             place: place.as_deref(),
         };
         let stack = stack_lines(&title, &fields, usize::from(rows.stack), columns);
@@ -1323,13 +1354,18 @@ impl InputLine {
         let submitted = view
             .is_submitted
             .then(|| self.pick.chosen(view.form, &self.text()));
-        let (options, own) = picker::lines(
+        let (mut options, mut own) = picker::lines(
             &view.choices,
             &view.own_label,
             view.form,
             &self.pick,
             submitted.as_ref(),
         );
+        if is_inert(view) {
+            let grey = |line: &Line| Line::from(Span::new(line.text(), SUBDUED_ON_BAR));
+            options = options.iter().map(grey).collect();
+            own = grey(&own);
+        }
         // The first option shown: the first, or else as few after it as keeps the cursor in view
         let shown_rows = usize::from(rows.option_rows);
         let first = match self.pick.cursor {
@@ -1364,6 +1400,22 @@ impl InputLine {
     fn answering_hint(&self, view: &View) -> Line {
         if let Some(confirmation) = self.confirmation() {
             Line::from(confirmation)
+        } else if let Some(withdrawn) = &view.withdrawn {
+            let removes = Hint::new(SessionKey::Stop.key(), "removes").to_string();
+            let enter = |what: &str| Hint::new(TextKey::Enter.key(), what).to_string();
+            let keys = match withdrawn {
+                Withdrawn::Empty => removes,
+                Withdrawn::Holding => parts(&[enter("drafts a message"), removes]),
+                // The title says it is withdrawn, and the label row needs the room for the keys
+                Withdrawn::Reviewing => {
+                    let keys = ["Space unticks".to_string(), enter("drafts it"), removes];
+                    return Line::from(Span::new(parts(&keys), SUBDUED_ON_BAR));
+                }
+            };
+            Line::from([
+                Span::new("withdrawn", ATTENTION),
+                Span::new(format!("{PART}{keys}"), SUBDUED_ON_BAR),
+            ])
         } else if self.is_empty_warned {
             let text = match view.form {
                 Form::One => with_hint("write your answer", &picker::GO_BACK),
@@ -1681,8 +1733,15 @@ fn limit_indicator(letter: char, level: Option<Level>) -> Span {
 fn request_names(view: &View) -> Line {
     let keyed = view.requests.len().min(picker::REQUEST_KEYS.len());
     let name = |index| request_name(index).expect("a named request");
+    let colors: Vec<Style> = (view.requests[..keyed].iter())
+        .map(|standing| match standing {
+            Standing::Open => SUBDUED_ON_BAR,
+            Standing::Submitted => DONE_OR_ADDED,
+            Standing::Withdrawn => ATTENTION,
+        })
+        .collect();
     name_row(
-        &view.requests[..keyed],
+        &colors,
         view.request_index,
         name,
         picker::REQUEST_KEYS.len(),
@@ -1728,23 +1787,28 @@ fn request_place(view: &View) -> Option<String> {
 
 /// The names of the items of one level of the question view, like the questions of a batch:
 /// each item's name, which is its key, green once `done`, with the one `shown` in reverse video.
+/// A withdrawn request's name is orange, as [`request_names`] colors it.
 /// Letters keep the marks the same size, and set them apart from the options' numbers. A dim
 /// `EMPTY` stands for each name of the `room` the level has that it lacks, like `a s - -`, so the
 /// level shows how much room it has, in the columns it always takes. A level of one item has
 /// nothing to move to, so it shows no names, nor marks.
 fn names(done: &[bool], shown: usize, name: fn(usize) -> char, room: usize) -> Option<Line> {
-    (done.len() > 1).then(|| name_row(done, shown, name, room))
+    let colors: Vec<Style> = (done.iter())
+        .map(|&is_done| {
+            if is_done {
+                DONE_OR_ADDED
+            } else {
+                SUBDUED_ON_BAR
+            }
+        })
+        .collect();
+    (done.len() > 1).then(|| name_row(&colors, shown, name, room))
 }
 
-/// The names of `done`'s items, as `names` shows them, however many they are.
-fn name_row(done: &[bool], shown: usize, name: fn(usize) -> char, room: usize) -> Line {
-    let empty = (done.len()..room).map(|_| Span::new(EMPTY, SUBDUED_ON_BAR));
-    let names = done.iter().enumerate().map(|(index, &is_done)| {
-        let color = if is_done {
-            DONE_OR_ADDED
-        } else {
-            SUBDUED_ON_BAR
-        };
+/// The names of items in `colors`, as `names` shows them, however many they are.
+fn name_row(colors: &[Style], shown: usize, name: fn(usize) -> char, room: usize) -> Line {
+    let empty = (colors.len()..room).map(|_| Span::new(EMPTY, SUBDUED_ON_BAR));
+    let names = colors.iter().enumerate().map(|(index, &color)| {
         let style = if index == shown {
             color.reversed()
         } else {
@@ -1957,21 +2021,36 @@ fn mark_columns(mark: &Mark) -> usize {
 /// than one waits.
 struct Title<'a> {
     kind: &'a str,
+    /// Whether Claude Code withdrew the request, which the title marks after the kind.
+    is_withdrawn: bool,
     place: Option<&'a str>,
 }
+
+/// Whether the view shows a withdrawn request whose options answer nothing, which is every
+/// screen of it but the review of what it holds.
+fn is_inert(view: &View) -> bool {
+    matches!(view.withdrawn, Some(Withdrawn::Empty | Withdrawn::Holding))
+}
+
+/// The mark of a withdrawn request in its title, after the kind.
+const WITHDRAWN_MARK: &str = " · withdrawn";
 
 /// A title across a screen `width` wide: the kind between two dashes, then dashes, then the
 /// place between two dashes at the edge, as fzf labels its preview window. A screen too narrow
 /// for both whole keeps the kind alone.
 fn title_line(title: &Title, width: NonZeroUsize) -> Line {
     let frame = "──  ".width();
+    let mut kind = Line::from(Span::new(title.kind, STRONG));
+    if title.is_withdrawn {
+        kind.push(Span::new(WITHDRAWN_MARK, ATTENTION));
+    }
     let end = (title.place)
         .map(|place| format!(" {place} ──"))
-        .filter(|end| frame + title.kind.width() + end.width() < width.get())
+        .filter(|end| frame + kind.width() + end.width() < width.get())
         .unwrap_or_default();
     let room = width.get().saturating_sub(frame + end.width());
     let room = NonZeroUsize::new(room).unwrap_or(NonZeroUsize::MIN);
-    let kind = cut(&Line::from(Span::new(title.kind, STRONG)), room);
+    let kind = cut(&kind, room);
     let fill = "─".repeat(
         width
             .get()
@@ -2492,7 +2571,8 @@ mod tests {
             title: String::new(),
             refusal: String::new(),
             request_index,
-            requests: vec![false; requests],
+            requests: vec![Standing::Open; requests],
+            withdrawn: None,
             fields: vec![],
             choices: vec![],
             own_label: String::new(),
@@ -2730,6 +2810,7 @@ mod tests {
     fn the_title_ends_in_the_place_at_the_edge_when_it_fits_whole() {
         let line = |place: &str, count: usize| {
             let title = Title {
+                is_withdrawn: false,
                 kind: "Plan",
                 place: Some(place),
             };
@@ -2759,6 +2840,7 @@ mod tests {
         let columns = NonZeroUsize::new(40).expect("40 is not zero");
         let text = |rows| {
             let title = Title {
+                is_withdrawn: false,
                 kind: "Questions",
                 place: None,
             };

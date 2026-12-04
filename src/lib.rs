@@ -146,10 +146,13 @@ pub enum Withdrawal {
     Pop,
     /// A stop of Claude's turn, which takes every queued message back.
     Stop,
+    /// Enter on a request Claude Code withdrew, which takes what the user picked and wrote on it
+    /// to the box, so the user can send it as a message.
+    Answers,
 }
 
-/// What Claude Code took back out of its queue for one key, for the box: a popped message, or
-/// all the messages a stop took back, oldest first, a line each.
+/// What goes back to the box for one key: a popped message, all the messages a stop took back,
+/// oldest first, a line each, or the answers of a withdrawn request.
 pub struct Withdrawn {
     pub text: String,
     pub withdrawal: Withdrawal,
@@ -508,6 +511,7 @@ impl Shared {
             Event::Model(model) => self.facts.model = Some(model),
             Event::Ceiling(ceiling) => self.context.note_ceiling(ceiling),
             Event::Ask(ask) => forward(Input::Ask(ask)),
+            Event::Withdrawn(request_id) => forward(Input::Withdrawn(request_id)),
             Event::Incompatible(error) => forward(Input::Incompatible(error)),
             Event::Unsupported {
                 request_id,

@@ -164,6 +164,11 @@ pub enum Event {
     /// A sign that Claude Code works in a way claudio was not made for, as this error says, which
     /// ends the session as it starts.
     Incompatible(String),
+    /// Claude Code no longer waits for the answer to its request of this id, as after an
+    /// interrupt, or once another client answered it.
+    ///
+    /// Ref: `SDKControlCancelRequest` in `sdk.d.ts`
+    Withdrawn(String),
     /// A request this client has no answer for. Claude Code waits on it until it is refused.
     Unsupported {
         request_id: String,
@@ -322,6 +327,13 @@ pub struct Ask {
     pub kind: AskKind,
     /// The subagent that asks, none for Claude itself.
     pub subagent: Option<SubagentId>,
+}
+
+impl Ask {
+    /// Whether the ask is Claude Code's request of id `request_id`.
+    pub fn is_request(&self, request_id: &str) -> bool {
+        self.request_id == request_id
+    }
 }
 
 pub enum AskKind {
@@ -651,6 +663,7 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
         Message::ControlResponse {
             response: Reply::Error { request_id, error },
         } => return Err(format!("Claude Code refused request {request_id}: {error}")),
+        Message::ControlCancelRequest { request_id } => Shown(vec![Event::Withdrawn(request_id)]),
         Message::Result { subtype, .. } if subtype == "success" => {
             Shown(vec![Event::TurnEnd(TurnEnd::Done)])
         }
@@ -1248,6 +1261,9 @@ enum Message {
     },
     ControlResponse {
         response: Reply,
+    },
+    ControlCancelRequest {
+        request_id: String,
     },
     Result {
         subtype: String,
@@ -1916,6 +1932,13 @@ mod tests {
             [Event::MessageWithdrawn(withdrawn), Event::MessageKept(kept)]
                 if withdrawn == second && kept == first
         ));
+    }
+
+    #[test]
+    fn a_cancel_request_withdraws_the_request_of_its_id() {
+        let line = json!({"type": "control_cancel_request", "request_id": "ask-1"}).to_string();
+        let events = read_events(&line).expect("a readable line");
+        assert!(matches!(events.as_slice(), [Event::Withdrawn(id)] if id == "ask-1"));
     }
 
     fn message_start(parent_tool_use_id: &Value) -> String {

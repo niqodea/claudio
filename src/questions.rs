@@ -23,7 +23,8 @@ use serde_json::{Map, Value};
 
 use crate::cut;
 use crate::keys::{
-    ABOUT_ROWS, BLOCK_ROWS, Field, INPUT_ROWS, Mark, PREVIEWED_QUESTION_ROWS, Tone, View, questions,
+    ABOUT_ROWS, BLOCK_ROWS, Field, INPUT_ROWS, Mark, PREVIEWED_QUESTION_ROWS, Standing, Tone, View,
+    Withdrawn, questions,
 };
 use crate::picker::{self, Choice, Cursor, Draft, Form, Move, Pick};
 use crate::protocol::{Answer, Ask, AskKind, Permission, Question};
@@ -50,6 +51,14 @@ struct Request {
     shown: usize,
     /// What was picked on the review.
     review: Draft,
+    /// Whether Claude Code no longer waits for the answer. The request stays, with what the user
+    /// picked and wrote on it, until the user takes it away, so nothing moves under the user's
+    /// keys and nothing the user wrote is lost.
+    /// Ref: <https://baymard.com/guidelines/555-retaining-user-input-and-selections>
+    is_withdrawn: bool,
+    /// What was picked on the review of what a withdrawn request holds, while it shows, before
+    /// it goes to the box.
+    box_review: Option<Draft>,
 }
 
 /// A question that waits.
@@ -71,7 +80,14 @@ pub enum Sent {
         ask: Box<Ask>,
         answer: Answer,
     },
+    /// The request was withdrawn, and goes, with what the user picked and wrote on it as lines
+    /// for the message box, like `Database › SQLite`.
+    Kept(String),
 }
+
+/// What the review of a withdrawn request says of the message Enter drafts.
+const DRAFT_NOTE: &str = "Each ticked answer becomes a line of your message, above what the box \
+    already holds. u in the box takes them out again.";
 
 /// The index of the option that allows a call or a plan, which `y` names, and the one that
 /// refuses it, which `n` names.
@@ -112,6 +128,59 @@ impl Request {
             .map(|step| (index + step) % count)
             .find(|&next| !self.entries[next].is_submitted)
             .unwrap_or(count)
+    }
+
+    /// What the user picked and wrote on the request, each after its question's header, or
+    /// after the request's label on a plan or a permission: a submitted answer, and on a question
+    /// not submitted, the options ticked and the user's own words. Where the cursor stands picks
+    /// nothing, since the user did not choose it.
+    fn kept(&self) -> Vec<(String, String)> {
+        if self.is_decision() {
+            let text = self.entries[0].draft.text.trim();
+            return (!text.is_empty())
+                .then(|| (self.label(), text.to_string()))
+                .into_iter()
+                .collect();
+        }
+        (self.questions().iter().zip(&self.entries))
+            .filter_map(|(question, entry)| {
+                let draft = &entry.draft;
+                let answer = if entry.is_submitted {
+                    choose(question, draft)?
+                } else {
+                    let mut items: Vec<&str> = (draft.pick.ticked.iter())
+                        .filter_map(|&index| question.options.get(index))
+                        .map(|option| option.label.as_str())
+                        .collect();
+                    items.extend(Some(draft.text.trim()).filter(|text| !text.is_empty()));
+                    (!items.is_empty()).then(|| items.join(", "))?
+                };
+                Some((question.header.clone(), answer))
+            })
+            .collect()
+    }
+
+    /// Where the request stands once withdrawn, none while Claude Code waits on it.
+    fn withdrawn(&self) -> Option<Withdrawn> {
+        if !self.is_withdrawn {
+            None
+        } else if self.box_review.is_some() {
+            Some(Withdrawn::Reviewing)
+        } else if self.kept().is_empty() {
+            Some(Withdrawn::Empty)
+        } else {
+            Some(Withdrawn::Holding)
+        }
+    }
+
+    fn standing(&self) -> Standing {
+        if self.is_withdrawn {
+            Standing::Withdrawn
+        } else if self.is_submitted() {
+            Standing::Submitted
+        } else {
+            Standing::Open
+        }
     }
 
     /// Each question's header with what its draft answers.
@@ -542,17 +611,31 @@ impl Questions {
             entries,
             shown: 0,
             review,
+            is_withdrawn: false,
+            box_review: None,
         });
     }
 
-    /// How many requests wait. A call's questions count as one request.
+    /// How many requests Claude Code waits on, which a message refuses. A call's questions count
+    /// as one request.
     pub fn count(&self) -> usize {
-        self.requests.len()
+        self.waiting().count()
     }
 
-    /// What Claude does while the oldest request waits, none while none waits.
-    pub fn asking(&self) -> Option<String> {
-        self.requests.first().map(Request::asking)
+    /// What the label row says of the requests, and how many more there are, withdrawn ones
+    /// too: what Claude does while the oldest request waits, or else how many were withdrawn,
+    /// none while the question view holds none.
+    pub fn asking(&self) -> Option<(String, usize)> {
+        let more = self.requests.len().checked_sub(1)?;
+        let text = (self.waiting().next()).map_or_else(
+            || format!("{} withdrawn", self.requests.len()),
+            Request::asking,
+        );
+        Some((text, more))
+    }
+
+    fn waiting(&self) -> impl Iterator<Item = &Request> {
+        self.requests.iter().filter(|request| !request.is_withdrawn)
     }
 
     /// Opens the question view on the request it showed last, or on the last request when that
@@ -578,6 +661,10 @@ impl Questions {
             Move::ToRequest(_) => {}
             Move::Next | Move::Previous | Move::To(_) => {
                 let request = self.request_mut();
+                // A move among the questions goes back from the review of a withdrawn request
+                if request.box_review.take().is_some() {
+                    return;
+                }
                 let index = request.shown;
                 let stops = request.entries.len() + usize::from(request.is_submitted());
                 let next = match to {
@@ -594,6 +681,9 @@ impl Questions {
     /// The draft of the question shown, or of the review.
     pub fn draft(&self) -> Draft {
         let request = self.request();
+        if let Some(review) = &request.box_review {
+            return review.clone();
+        }
         match request.entries.get(request.shown) {
             Some(entry) => entry.draft.clone(),
             None => request.review.clone(),
@@ -603,6 +693,10 @@ impl Questions {
     /// Keeps `draft` on the question shown, or on the review.
     pub fn keep_draft(&mut self, draft: Draft) {
         let request = self.request_mut();
+        if let Some(review) = &mut request.box_review {
+            *review = draft;
+            return;
+        }
         match request.entries.get_mut(request.shown) {
             Some(entry) => entry.draft = draft,
             None => request.review = draft,
@@ -617,8 +711,10 @@ impl Questions {
         let progress: Vec<bool> = (request.entries.iter())
             .map(|entry| entry.is_submitted)
             .collect();
-        let requests: Vec<bool> = self.requests.iter().map(Request::is_submitted).collect();
+        let requests: Vec<Standing> = self.requests.iter().map(Request::standing).collect();
+        let withdrawn = request.withdrawn();
         let view = |label: String, choices, own_label: &str, form| View {
+            withdrawn: withdrawn.clone(),
             label,
             title: request.kind().to_string(),
             refusal: request.refusal(),
@@ -637,6 +733,19 @@ impl Questions {
                 .get(index)
                 .is_some_and(|entry| entry.is_submitted),
         };
+        if request.box_review.is_some() {
+            let choices = (request.kept().into_iter())
+                .map(|(header, answer)| Choice::new(&format!("{header}: {answer}"), "", None))
+                .collect();
+            let fields = vec![
+                text_field("Draft a message from these?", Tone::Bold, 1),
+                text_field(DRAFT_NOTE, Tone::Note, BLOCK_ROWS - 1),
+            ];
+            return View {
+                fields,
+                ..view("Review".to_string(), choices, "", Form::Review)
+            };
+        }
         if request.is_decision() {
             let (fields, choices) = request.decision_view();
             let own_label = "refuse, and tell Claude why";
@@ -675,12 +784,16 @@ impl Questions {
         }
     }
 
-    /// Acts on Enter with `draft` on the question shown. A plan or a permission is answered at
-    /// once. Else Enter submits a question and moves on, or opens a submitted one again, and
-    /// keeps a question that `draft` answers nothing on, like the user's own answer left empty.
-    /// A batch of one question has nothing to review, so its answer goes at once. On the review,
-    /// it answers the batch once every answer is ticked, and else opens the unticked ones.
+    /// Acts on Enter with `draft` on the question shown. A withdrawn request goes with what the
+    /// user picked and wrote on it, and stays when that is nothing. A plan or a permission is
+    /// answered at once. Else Enter submits a question and moves on, or opens a submitted one
+    /// again, and keeps a question that `draft` answers nothing on, like the user's own answer left
+    /// empty. A batch of one question has nothing to review, so its answer goes at once. On the
+    /// review, it answers the batch once every answer is ticked, and else opens the unticked ones.
     pub fn send(&mut self, draft: Draft) -> Sent {
+        if self.request().is_withdrawn {
+            return self.send_withdrawn(draft);
+        }
         let request = self.request_mut();
         let index = request.shown;
         if request.is_decision() {
@@ -717,15 +830,58 @@ impl Questions {
         Sent::Show
     }
 
-    /// Takes away the request the question view shows, and returns what it asked, to refuse,
-    /// since Claude Code refuses a call's questions together.
-    pub fn remove_shown(&mut self) -> Ask {
-        self.requests.remove(self.shown).ask
+    /// Acts on Enter with `draft` on a withdrawn request: it opens the review of what the request
+    /// holds, and on that review, the request goes with the answers ticked. It stays when there is
+    /// nothing to take.
+    fn send_withdrawn(&mut self, draft: Draft) -> Sent {
+        self.keep_draft(draft);
+        let request = self.request_mut();
+        let kept = request.kept();
+        let Some(review) = &request.box_review else {
+            if !kept.is_empty() {
+                request.box_review = Some(all_ticked(kept.len()));
+            }
+            return Sent::Show;
+        };
+        let taken: Vec<(String, String)> = (kept.into_iter().enumerate())
+            .filter(|(index, _)| review.pick.ticked.contains(index))
+            .map(|(_, answer)| answer)
+            .collect();
+        if taken.is_empty() {
+            return Sent::Show;
+        }
+        self.requests.remove(self.shown);
+        let lines: Vec<String> = (taken.iter())
+            .map(|(header, answer)| format!("{header} › {answer}"))
+            .collect();
+        Sent::Kept(lines.join("\n"))
     }
 
-    /// Takes away every request, and returns what they asked, to refuse.
-    pub fn remove_all(&mut self) -> Vec<Ask> {
-        self.requests.drain(..).map(|request| request.ask).collect()
+    /// Marks the request of id `request_id` as withdrawn, since Claude Code no longer waits on
+    /// it, and returns what it asked, none when no request waits with that id.
+    pub fn withdraw(&mut self, request_id: &str) -> Option<&Ask> {
+        let request = (self.requests.iter_mut())
+            .find(|request| !request.is_withdrawn && request.ask.is_request(request_id))?;
+        request.is_withdrawn = true;
+        Some(&request.ask)
+    }
+
+    /// Takes away the request the question view shows, and returns what it asked, to refuse,
+    /// since Claude Code refuses a call's questions together, none for a withdrawn one, which
+    /// Claude Code no longer waits on.
+    pub fn remove_shown(&mut self) -> Option<Ask> {
+        let request = self.requests.remove(self.shown);
+        (!request.is_withdrawn).then_some(request.ask)
+    }
+
+    /// Takes away every request Claude Code waits on, and returns what they asked, to refuse.
+    /// The withdrawn ones stay, with what the user wrote on them, and the view shows the first.
+    pub fn remove_waiting(&mut self) -> Vec<Ask> {
+        let (withdrawn, waiting) =
+            (self.requests.drain(..)).partition(|request| request.is_withdrawn);
+        self.requests = withdrawn;
+        self.shown = 0;
+        waiting.into_iter().map(|request| request.ask).collect()
     }
 
     /// Takes away the batch the question view shows, answered.
@@ -845,7 +1001,7 @@ mod tests {
     fn send_on(questions: &mut Questions, draft: Draft) -> usize {
         match questions.send(draft) {
             Sent::Show => questions.view().index,
-            Sent::Answered { .. } => panic!("a question shows"),
+            Sent::Answered { .. } | Sent::Kept(_) => panic!("a question shows"),
         }
     }
 
@@ -1044,16 +1200,107 @@ mod tests {
         questions.go(Move::ToRequest(3));
         assert_eq!(questions.view().request_index, 0);
         questions.go(Move::NextRequest);
-        assert_eq!(questions.remove_shown().tool_use_id, "b");
+        assert_eq!(
+            questions
+                .remove_shown()
+                .expect("a waiting request")
+                .tool_use_id,
+            "b"
+        );
         // The view stays in place, on the request that slid into it
         assert!(questions.open());
         let view = questions.view();
         assert_eq!((view.title.as_str(), view.request_index), ("Permission", 1));
-        assert_eq!(questions.remove_shown().tool_use_id, "c");
+        assert_eq!(
+            questions
+                .remove_shown()
+                .expect("a waiting request")
+                .tool_use_id,
+            "c"
+        );
         assert!(questions.open());
         assert_eq!(questions.view().label, "Database");
-        assert_eq!(questions.remove_shown().tool_use_id, "a");
+        assert_eq!(
+            questions
+                .remove_shown()
+                .expect("a waiting request")
+                .tool_use_id,
+            "a"
+        );
         assert!(!questions.open());
+    }
+
+    #[test]
+    fn a_withdrawn_request_stays_in_its_place_until_the_user_takes_it_away() {
+        let mut questions = Questions::default();
+        for id in ["a", "b"] {
+            questions.add(one_question(id), None, vec![1]);
+        }
+        assert!(questions.withdraw("request-unknown").is_none());
+        let withdrawn = questions
+            .withdraw("request-a")
+            .map(|ask| ask.tool_use_id.clone());
+        assert_eq!(withdrawn.as_deref(), Some("a"));
+        let view = questions.view();
+        assert_eq!(view.requests, [Standing::Withdrawn, Standing::Open]);
+        // Nothing picked or written, so Ctrl+C takes it away at once
+        assert_eq!(view.withdrawn, Some(Withdrawn::Empty));
+        assert_eq!(questions.count(), 1);
+        assert_eq!(
+            questions.asking(),
+            Some(("asking a question".to_string(), 1))
+        );
+        // A message refuses only what Claude Code waits on
+        let refused: Vec<String> = (questions.remove_waiting().into_iter())
+            .map(|ask| ask.tool_use_id)
+            .collect();
+        assert_eq!(refused, ["b"]);
+        assert_eq!(questions.asking(), Some(("1 withdrawn".to_string(), 0)));
+        assert!(questions.remove_shown().is_none());
+        assert!(!questions.open());
+    }
+
+    #[test]
+    fn enter_on_a_withdrawn_batch_reviews_its_answers_and_puts_the_ticked_ones_in_the_box() {
+        let mut questions = Questions::default();
+        questions.add(two_questions("a"), None, vec![1, 2]);
+        send_on(&mut questions, draft(Cursor::Option(1), ""));
+        let mut checks = with_ticks(0, &[0]);
+        checks.text = "and the docs".to_string();
+        questions.keep_draft(checks.clone());
+        questions.withdraw("request-a");
+        assert_eq!(questions.view().withdrawn, Some(Withdrawn::Holding));
+        assert!(matches!(questions.send(checks), Sent::Show));
+        let review = questions.view();
+        assert_eq!(review.withdrawn, Some(Withdrawn::Reviewing));
+        assert_eq!(review.form, Form::Review);
+        let labels: Vec<&str> = review
+            .choices
+            .iter()
+            .map(|choice| choice.label.as_str())
+            .collect();
+        assert_eq!(labels, ["Database: SQLite", "Checks: Lint, and the docs"]);
+        // Unticked, the first answer stays out of the box
+        let Sent::Kept(text) = questions.send(with_ticks(0, &[1])) else {
+            panic!("the ticked answers");
+        };
+        assert_eq!(text, "Checks › Lint, and the docs");
+        assert!(!questions.open());
+    }
+
+    #[test]
+    fn a_withdrawn_permission_reviews_its_reason_as_a_batch_does() {
+        let mut questions = Questions::default();
+        questions.add(permission("a", false), None, vec![1]);
+        let reason = draft(Cursor::Own, "not on main");
+        questions.keep_draft(reason.clone());
+        questions.withdraw("request-a");
+        assert!(matches!(questions.send(reason), Sent::Show));
+        assert_eq!(questions.view().withdrawn, Some(Withdrawn::Reviewing));
+        let Sent::Kept(text) = questions.send(with_ticks(0, &[0])) else {
+            panic!("the reason");
+        };
+        assert_eq!(text, "Bash › not on main");
     }
 
     #[test]
@@ -1076,7 +1323,7 @@ mod tests {
         questions.add(*plan, None, vec![5]);
         let mut asked = Vec::new();
         while let Some(asking) = questions.asking() {
-            asked.push(asking);
+            asked.push(asking.0);
             questions.open();
             questions.go(Move::ToRequest(0));
             questions.remove_shown();
@@ -1099,7 +1346,7 @@ mod tests {
             questions.add(permission("a", false), None, vec![1]);
             match questions.send(draft) {
                 Sent::Answered { answer, .. } => answer,
-                Sent::Show => panic!("an answer"),
+                Sent::Show | Sent::Kept(_) => panic!("an answer"),
             }
         };
         assert!(matches!(

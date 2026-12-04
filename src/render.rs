@@ -309,19 +309,25 @@ impl Output {
         self.push(answer_label(question).with(text).on(YOURS));
     }
 
-    /// Shows that the user allowed a tool use that Claude Code asked about, like `allowed #01
+    /// Shows how a request of Claude Code's about a tool use ended, as `how`, like `allowed #01
     /// Bash: Run the tests`, which names the call by its tag, and by its summary, since the call's
     /// line can be far above. A refusal shows as the call's result instead, which Claude Code
     /// reports, with the user's reason when they gave one.
-    pub fn show_allowed(&mut self, work: &Work, ask: &Ask) {
+    pub fn show_settled(&mut self, work: &Work, ask: &Ask, how: &str) {
         let tag =
             (work.call(&ask.tool_use_id)).map_or_else(String::new, |call| format!("{} ", call.tag));
-        let summary = summarize(&ask.tool_name, &ask.input);
-        let first = summary.text.lines().next().unwrap_or_default();
-        let line = format!(
-            "allowed {}",
-            part(&format!("{tag}{}", ask.tool_name), first)
-        );
+        // Claude's questions go by their headers, as the question view names them
+        let first = match &ask.kind {
+            AskKind::Questions(questions) => (questions.iter())
+                .map(|question| question.header.as_str())
+                .collect::<Vec<_>>()
+                .join(", "),
+            AskKind::Plan(_) | AskKind::Permission(_) => {
+                let summary = summarize(&ask.tool_name, &ask.input);
+                summary.text.lines().next().unwrap_or_default().to_string()
+            }
+        };
+        let line = format!("{how} {}", part(&format!("{tag}{}", ask.tool_name), &first));
         self.push_noisy(&Line::from(line), Some(YOURS));
     }
 

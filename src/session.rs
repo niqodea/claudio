@@ -19,7 +19,7 @@ use crate::picker::Draft;
 use crate::protocol::{Answer, Ask, AskKind, Command};
 use crate::questions::{Questions, Sent};
 use crate::termination::Termination;
-use crate::{Shared, Withdrawal, lock};
+use crate::{Shared, Withdrawal, Withdrawn, lock};
 
 /// How to make way for a message that waits behind calls that run in the foreground: move the
 /// `calls` to the background, where they go on. Claude Code then gives each call a result that
@@ -61,6 +61,8 @@ impl MakeWay {
 /// What the main thread acts on: what Claude Code asks, or a signal that asks claudio to end.
 pub enum Input {
     Ask(Box<Ask>),
+    /// Claude Code no longer waits for the answer to its request of this id.
+    Withdrawn(String),
     Unsupported {
         request_id: String,
         subtype: String,
@@ -156,6 +158,14 @@ impl<'a> Conversation<'a> {
                     subtype,
                 }) => {
                     self.refuse(&request_id, &subtype)?;
+                    continue;
+                }
+                Some(Input::Withdrawn(request_id)) => {
+                    if let Some(ask) = questions.withdraw(&request_id) {
+                        let mut shared = lock(&self.session.shared);
+                        let shared = &mut *shared;
+                        shared.output.show_settled(&shared.work, ask, "withdrawn");
+                    }
                     continue;
                 }
                 Some(Input::HeldClear) => {
@@ -301,7 +311,7 @@ impl<'a> Conversation<'a> {
     /// Refuses every question that waits. A message or a command the user sends refuses them
     /// first, so that Enter names its loss, as [`crate::keys::Writing`] says.
     fn refuse_questions(&mut self, questions: &mut Questions) -> Result<(), String> {
-        for ask in questions.remove_all() {
+        for ask in questions.remove_waiting() {
             self.reply(&ask, Answer::Deny)?;
         }
         Ok(())
@@ -339,11 +349,23 @@ impl<'a> Conversation<'a> {
                     self.reply(&ask, answer)?;
                     questions.open()
                 }
+                Sent::Kept(text) => {
+                    (lock(&self.session.shared).withdrawn).push(Withdrawn {
+                        text,
+                        withdrawal: Withdrawal::Answers,
+                    });
+                    questions.open()
+                }
             },
             // Claude Code takes or refuses a call's questions together
             OnQuestion::Refuse { .. } => {
-                let ask = questions.remove_shown();
-                self.reply(&ask, Answer::Deny)?;
+                if let Some(ask) = questions.remove_shown() {
+                    self.reply(&ask, Answer::Deny)?;
+                }
+                questions.open()
+            }
+            OnQuestion::Discard { .. } => {
+                questions.remove_shown();
                 questions.open()
             }
             OnQuestion::End(_) => return Ok(None),
@@ -371,7 +393,7 @@ impl<'a> Conversation<'a> {
         if matches!(answer, Answer::Allow { .. }) && matches!(ask.kind, AskKind::Permission(_)) {
             let mut guard = lock(&self.session.shared);
             let shared = &mut *guard;
-            shared.output.show_allowed(&shared.work, ask);
+            shared.output.show_settled(&shared.work, ask, "allowed");
         }
         self.send(&Command::Answer(ask, answer))
     }
@@ -416,8 +438,8 @@ impl<'a> Conversation<'a> {
         Ok(())
     }
 
-    /// Stops Claude's turn. An interrupt cancels a question that waits, and claudio keeps a
-    /// cancelled question, so callers refuse every waiting question first.
+    /// Stops Claude's turn. An interrupt cancels a question that waits, so callers refuse every
+    /// waiting question first, as the key that stops the turn names that refusal as its loss.
     fn interrupt(&mut self) -> Result<(), String> {
         let request_id = self.next_request_id();
         self.send(&Command::Interrupt { request_id })
@@ -469,6 +491,7 @@ impl Ending<'_> {
                 // and Claude Code's input is closed, so the end of a turn asks it nothing
                 Some(
                     Input::Ask(_)
+                    | Input::Withdrawn(_)
                     | Input::Unsupported { .. }
                     | Input::Incompatible(_)
                     | Input::HeldClear

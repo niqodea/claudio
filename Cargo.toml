@@ -56,6 +56,10 @@ required-features = ["tmux"]
 name = "typeahead"
 required-features = ["tmux"]
 
+[[test]]
+name = "withdrawn"
+required-features = ["tmux"]
+
 [lints.clippy]
 pedantic = "warn"
 

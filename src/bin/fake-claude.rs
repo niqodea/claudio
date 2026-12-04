@@ -20,6 +20,8 @@
 //! by its default action, and the fake's tasks with it, since they run in its process.
 //! `/clear` starts a new session, and `/compact` and `/cost` answer as Claude Code does.
 //! `FAKE_DELAY` is how many seconds each answer waits before it starts, none when unset.
+//! `FAKE_WITHDRAW` is how many seconds after a turn asks the fake withdraws its first request,
+//! as Claude Code does once another client answered it, none when unset.
 //! The message `Write a long line` gets a line of 200 words, streamed in two parts: when
 //! `FAKE_GATE` names a pipe, the second part waits until someone writes to it, so a test can
 //! act while the line is unfinished.
@@ -300,6 +302,16 @@ impl Fake {
                 "request": request,
             });
             send(&control.to_string());
+        }
+        if let Some(delay) = env::var("FAKE_WITHDRAW")
+            .ok()
+            .and_then(|delay| delay.parse().ok())
+        {
+            thread::spawn(move || {
+                thread::sleep(Duration::from_secs_f64(delay));
+                let cancel = json!({"type": "control_cancel_request", "request_id": format!("{ASK_REQUEST_ID}-0")});
+                send(&cancel.to_string());
+            });
         }
     }
 

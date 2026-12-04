@@ -150,6 +150,29 @@ pub enum Tone {
     Added,
 }
 
+/// Where a request that waits stands, which its key shows.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Standing {
+    Open,
+    /// Every question of it is submitted.
+    Submitted,
+    Withdrawn,
+}
+
+/// A request that Claude Code withdrew, which answers nothing, as the question view shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Withdrawn {
+    /// The user picked and wrote nothing on it, so Ctrl+C takes it away at once.
+    Empty,
+    /// It holds what the user picked and wrote, which Enter, pressed twice, opens the review of,
+    /// and Ctrl+C, pressed twice, discards. Enter waits for a second press since the withdrawal
+    /// can come just as the user presses it for the question.
+    Holding,
+    /// The review of what it holds, where the user unticks what to leave out, and Enter drafts a
+    /// message of the rest, in the box.
+    Reviewing,
+}
+
 /// What the question view shows: one of the questions that wait, in one of the requests that
 /// wait, a call's questions, a plan or a permission.
 #[derive(Clone)]
@@ -165,8 +188,10 @@ pub struct View {
     pub refusal: String,
     /// Which request it is, from 0.
     pub request_index: usize,
-    /// Whether each request that waits has all its questions submitted.
-    pub requests: Vec<bool>,
+    /// Where each request stands.
+    pub requests: Vec<Standing>,
+    /// Where the request stands once Claude Code withdrew it, none while Claude Code waits on it.
+    pub withdrawn: Option<Withdrawn>,
     /// What the block of `BLOCK_ROWS` rows under the title shows: a question's text, a plan, or
     /// a call's fields and reason.
     pub fields: Vec<Field>,
@@ -400,6 +425,9 @@ pub enum OnQuestion {
     },
     /// Refuses the request the question view shows, which `refusal` names, like `the call`.
     Refuse { refusal: String },
+    /// Takes away the withdrawn request the question view shows, with what the user picked and
+    /// wrote on it, when `discards`.
+    Discard { discards: bool },
     /// Ends the session's input, after which the session waits for what `Wait` names.
     End(Wait),
 }
@@ -545,6 +573,9 @@ impl Effect for OnQuestion {
                 .or_else(|| leaves_out_own.then(|| "leaves out your own answer".to_string())),
             // The question view refuses the request it shows, with each of its questions
             OnQuestion::Refuse { refusal } => Some(format!("refuses {refusal}")),
+            OnQuestion::Discard { discards } => {
+                discards.then(|| "discards your answers".to_string())
+            }
             OnQuestion::End(wait) => Some(wait.loss()),
         }
     }
@@ -673,8 +704,14 @@ impl Reading for Answering {
     /// that edit and move act through it.
     fn effect(&self, action: Action, stakes: Stakes) -> Option<OnQuestion> {
         match action {
-            Action::Session(SessionKey::Stop) => Some(OnQuestion::Refuse {
-                refusal: self.view.refusal.clone(),
+            Action::Session(SessionKey::Stop) => Some(match self.view.withdrawn {
+                Some(Withdrawn::Empty) => OnQuestion::Discard { discards: false },
+                Some(Withdrawn::Holding | Withdrawn::Reviewing) => {
+                    OnQuestion::Discard { discards: true }
+                }
+                None => OnQuestion::Refuse {
+                    refusal: self.view.refusal.clone(),
+                },
             }),
             Action::Session(SessionKey::End) => Some(OnQuestion::End(stakes.wait())),
             // The question view shows one request, which Ctrl+C refuses, and the message's line
@@ -938,7 +975,8 @@ mod tests {
                 title: "Question".to_string(),
                 refusal: "2 questions".to_string(),
                 request_index: 0,
-                requests: vec![false],
+                requests: vec![Standing::Open],
+                withdrawn: None,
                 fields: vec![],
                 choices: vec![],
                 own_label: String::new(),

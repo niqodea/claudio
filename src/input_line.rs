@@ -355,9 +355,8 @@ impl InputLine {
     ) -> Result<Outcome<Draft, OnQuestion>, String> {
         self.editor.cancel();
         self.editor.replace(&draft.text);
-        // The box waits in normal mode while the cursor is on the list, and on a withdrawn
-        // request, whose box takes no keys
-        if draft.pick.cursor != Cursor::Writing || is_inert(&view) {
+        // The box waits in normal mode while the cursor is on the list
+        if draft.pick.cursor != Cursor::Writing {
             self.editor.press(&escape());
         }
         self.pick = draft.pick;

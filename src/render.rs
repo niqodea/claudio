@@ -86,8 +86,6 @@ pub struct Output {
     /// The kinds of what Claude Code sends that claudio knows nothing of, and said so once.
     unknown_kinds: HashSet<(&'static str, String)>,
     status: Status,
-    /// The calls of Claude's questions, whose result repeats the answers the screen shows.
-    hidden_results: HashSet<String>,
     /// The columns a noisy line takes at most on screen.
     max_noisy_line_columns: NonZeroUsize,
     /// The columns a table of Claude's takes at most as a grid.
@@ -169,7 +167,6 @@ impl Output {
             is_narration: false,
             unknown_kinds: HashSet::new(),
             status: Status::Idle,
-            hidden_results: HashSet::new(),
             max_noisy_line_columns,
             max_table_columns,
             highlighter: Highlighter::new(max_table_columns.get(), prose_wrap),
@@ -419,9 +416,8 @@ impl Output {
                 call: tool_use.id.clone(),
             });
         }
-        // Its ask shows the questions, and the input line the answers
+        // Its ask shows the questions, and its result the answers
         if tool_use.name == "AskUserQuestion" {
-            self.hidden_results.insert(tool_use.id.clone());
             return;
         }
         let tag = work.add_call(tool_use);
@@ -530,7 +526,10 @@ impl Output {
             }
             return;
         }
-        if self.hidden_results.remove(&result.tool_use_id) {
+        if !result.answers.is_empty() {
+            for (header, answer) in &result.answers {
+                self.show_answer(header, answer);
+            }
             return;
         }
         self.begin(Section::Tools);
@@ -1440,8 +1439,23 @@ mod tests {
             tool_use_id: id.to_string(),
             text: Some(text.to_string()),
             is_error: false,
+            answers: Vec::new(),
             subagent: None,
         }
+    }
+
+    #[test]
+    fn the_result_of_claudes_questions_shows_each_answer_after_its_header() {
+        let mut output = output_after_message();
+        output.show_tool_result(&ToolResult {
+            answers: vec![("Pick".to_string(), "yes".to_string())],
+            ..result(
+                "1",
+                "Your questions have been answered: \"Which one?\"=\"yes\".",
+            )
+        });
+        let texts: Vec<String> = output.take_lines().iter().map(Line::text).collect();
+        assert_eq!(texts, ["Pick › yes"]);
     }
 
     #[test]

@@ -375,6 +375,10 @@ impl Fake {
         if answer["behavior"] == "deny" {
             send(&refused_result(answer));
         }
+        if answer["updatedInput"].get("answers").is_some() {
+            let call = answer["toolUseID"].as_str().unwrap_or_default();
+            send(&answered_questions(call, &answer["updatedInput"]));
+        }
         self.is_turn_aborted |= answer["behavior"] == "deny" && answer["interrupt"] == true;
         self.asks_waiting -= 1;
         if self.asks_waiting > 0 {
@@ -821,6 +825,26 @@ fn ask_refused(message: &Value) -> Value {
         "tool_use_id": format!("fake-refused-{id}"),
         "input": {"command": "touch refused", "description": "Run touch refused"},
     })
+}
+
+/// The result of the call `call` of `AskUserQuestion` that `input`, the call's input with the
+/// user's answers, answers, as Claude Code gives it.
+fn answered_questions(call: &str, input: &Value) -> String {
+    let answers = (input["answers"].as_object().into_iter().flatten())
+        .map(|(question, answer)| format!("{}={answer}", json!(question)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    json!({
+        "type": "user",
+        "message": {"content": [{
+            "type": "tool_result",
+            "tool_use_id": call,
+            "content": format!("Your questions have been answered: {answers}. You can now continue with these answers in mind."),
+        }]},
+        "parent_tool_use_id": null,
+        "tool_use_result": {"questions": input["questions"], "answers": input["answers"]},
+    })
+    .to_string()
 }
 
 /// The result of the call that the refusal `answer` refused, as Claude Code gives it: the

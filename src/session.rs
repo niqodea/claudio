@@ -335,16 +335,7 @@ impl<'a> Conversation<'a> {
         Ok(Some(match confirmed.effect() {
             OnQuestion::Submit { .. } => match questions.send(draft) {
                 Sent::Show => true,
-                Sent::Answered {
-                    answers,
-                    ask,
-                    answer,
-                } => {
-                    let mut shared = lock(&self.session.shared);
-                    for (label, answer) in &answers {
-                        shared.output.show_answer(label, answer);
-                    }
-                    drop(shared);
+                Sent::Answered { ask, answer } => {
                     self.reply(&ask, answer)?;
                     questions.open()
                 }
@@ -373,10 +364,11 @@ impl<'a> Conversation<'a> {
         Ok(Some(Ending { session, claude }))
     }
 
-    /// Tells Claude Code the answer to what it asked. Allowing a plan or a permission adds the
-    /// decision to the conversation, which a call's questions do with their answers.
+    /// Tells Claude Code the answer to what it asked, and shows an allowed call.
     fn reply(&mut self, ask: &Ask, answer: Answer) -> Result<(), String> {
-        if matches!(answer, Answer::Allow { .. }) && !matches!(ask.kind, AskKind::Questions(_)) {
+        // Claude Code's result of a question or a plan says what the user answered, and that of
+        // an allowed call holds only the tool's output
+        if matches!(answer, Answer::Allow { .. }) && matches!(ask.kind, AskKind::Permission(_)) {
             let mut guard = lock(&self.session.shared);
             let shared = &mut *guard;
             shared.output.show_allowed(&shared.work, ask);

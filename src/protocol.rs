@@ -300,6 +300,9 @@ pub struct ToolResult {
     /// None when the result holds content but no text, like references to tools.
     pub text: Option<String>,
     pub is_error: bool,
+    /// The answers to Claude's questions that the result of `AskUserQuestion` holds, each after
+    /// its question's header, none for another tool.
+    pub answers: Vec<(String, String)>,
     /// The subagent whose call the result answers, none for Claude's own call.
     pub subagent: Option<SubagentId>,
 }
@@ -617,9 +620,11 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
             message,
             agent_id,
             is_replay: false,
+            tool_use_result,
         } => Shown(read_user(
             message,
             agent_id.map(SubagentId::new).as_ref(),
+            &answers(&tool_use_result),
             line,
         )),
         Message::ControlRequest {
@@ -755,9 +760,31 @@ fn read_assistant(
         .collect()
 }
 
+/// The answers that the `output` of a call of `AskUserQuestion` holds, each after its
+/// question's header, none for the output of another tool.
+///
+/// Ref: `AskUserQuestionOutput` in `sdk-tools.d.ts` of the npm package
+/// @anthropic-ai/claude-agent-sdk, which keys the answers by the question's text
+fn answers(output: &Value) -> Vec<(String, String)> {
+    let Some(questions) = output["questions"].as_array() else {
+        return Vec::new();
+    };
+    (questions.iter())
+        .filter_map(|question| {
+            let answer = output["answers"][question["question"].as_str()?].as_str()?;
+            Some((question["header"].as_str()?.to_string(), answer.to_string()))
+        })
+        .collect()
+}
+
 /// The events of the tool results a user message carries, those of `subagent` when it is some,
 /// from `line`.
-fn read_user(message: Body, subagent: Option<&SubagentId>, line: &str) -> Vec<Event> {
+fn read_user(
+    message: Body,
+    subagent: Option<&SubagentId>,
+    answers: &[(String, String)],
+    line: &str,
+) -> Vec<Event> {
     (message.content.into_blocks().into_iter().enumerate())
         .flat_map(|(index, block)| match block {
             Block::ToolResult {
@@ -771,6 +798,7 @@ fn read_user(message: Body, subagent: Option<&SubagentId>, line: &str) -> Vec<Ev
                     tool_use_id,
                     text,
                     is_error,
+                    answers: answers.to_vec(),
                     subagent: subagent.cloned(),
                 })]);
                 let unknown_block = unknown_block.map(|inner| {
@@ -1206,6 +1234,13 @@ enum Message {
         /// output after `/compact`.
         #[serde(rename = "isReplay", default)]
         is_replay: bool,
+        /// The output of the message's call, as the tool gives it rather than as the text
+        /// Claude reads, in a form of the tool's own.
+        ///
+        /// Ref: `tool_use_result` of `SDKUserMessage` in `sdk.d.ts`: "render from it instead of
+        /// parsing the `tool_result` text"
+        #[serde(default)]
+        tool_use_result: Value,
     },
     ControlRequest {
         request_id: String,

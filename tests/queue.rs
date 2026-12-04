@@ -15,7 +15,7 @@ use common::{Tmux, quote};
 fn ctrl_q_pops_the_newest_queued_message_above_the_box() {
     let session = Session::start_with_two_queued();
     session.press("C-q");
-    session.wait_for_box(&["second"], "1 queued · Ctrl+Q pops");
+    session.wait_for_box(&["second"], "1 queued · Ctrl+Q takes back");
     session.press("C-q");
     session.wait_for_box(&["first", "second"], " I");
     session.type_text("!");
@@ -152,7 +152,7 @@ impl Session {
         self.send("first");
         self.send("second");
         self.tmux.wait_until("both messages wait", || {
-            self.tmux.screen().contains("2 queued · Ctrl+Q pops")
+            self.tmux.screen().contains("2 queued · Ctrl+Q takes back")
         });
     }
 

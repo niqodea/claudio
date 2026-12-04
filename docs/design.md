@@ -28,7 +28,8 @@ So claudio leaves these out on purpose:
 claudio shows what Claude Code reports, once Claude Code reports it, rather than what claudio expects from what it sent.
 A message or a command shows once Claude Code takes it up, a turn ends as stopped when Claude Code says an abort ended it, and the context holds the tokens Claude Code last told.
 What claudio sent tells nothing of what Claude Code did with it: a message can wait in a queue, a command runs only once the turn ends, and an interrupt finds no turn to stop when the turn ended first.
-Only claudio's own acts show at once, like the answer it gave to Claude's request, and claudio keeps a model of its own only for what Claude Code does not report, like the age of the cache.
+claudio shows an act of its own only where Claude Code reports nothing of it, like allowing a call, and keeps a model of its own only for what Claude Code does not report, like the age of the cache.
+So a refusal shows as the result Claude Code gives the refused call, rather than as a line of claudio's that hides that result.
 `src/contract.rs` checks each report claudio relies on against the real Claude Code.
 
 - Ref: <https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md>, where "fields in `status` should be the most recent observations of actual state", and the system is "level-based rather than edge-based", which "enables robust behavior in the presence of missed intermediate state changes"

@@ -129,8 +129,8 @@ pub const CHECKS: [Check; 31] = [
         setup: Setup::Hermetic(a_queued_message_is_told_as_claude_reads_it),
     },
     Check {
-        name: "a refused call is marked as the user's",
-        setup: Setup::Hermetic(a_refused_call_is_marked_as_the_users),
+        name: "a refused call's result holds the refusal",
+        setup: Setup::Hermetic(a_refused_calls_result_holds_the_refusal),
     },
     Check {
         name: "a command is told as it runs",
@@ -758,11 +758,10 @@ fn command_lifecycle(id: &str, state: &str) -> Value {
 /// The message of the check of refused calls, whose call no rule allows.
 pub const REFUSED_CALL_MESSAGE: &str = "Run touch refused with Bash";
 
-/// Seen with Claude Code: the result of a call the user refused carries its mark in
-/// `tool_result_meta`: `non_execution_kind` is `user-rejected` for a refusal that ends the turn,
-/// which then ends as an abort, and `permission_decision` has the source `user_reject` for a
-/// refusal with a reason, whose turn goes on.
-pub(crate) fn a_refused_call_is_marked_as_the_users(fake: &Hermetic) -> Result<(), String> {
+/// Seen with Claude Code: the result of a call the user refused with a reason is the refusal's
+/// message, with the reason, and its turn goes on. A refusal with no reason gets the result of a
+/// stopped call, and ends the turn as an abort.
+pub(crate) fn a_refused_calls_result_holds_the_refusal(fake: &Hermetic) -> Result<(), String> {
     let lines = fake.run_asking(|run| {
         let mut lines = Vec::new();
         let refusals = [
@@ -791,28 +790,35 @@ pub(crate) fn a_refused_call_is_marked_as_the_users(fake: &Hermetic) -> Result<(
         }
         Ok(lines)
     })?;
-    compare(&["tool result", "turn end"], &lines, &refused_calls())
+    compare(&["tool result", "turn end"], &lines, &refused_calls())?;
+    same(&result_texts(&lines), &result_texts(&refused_calls()))
+}
+
+/// The texts of the tool results in `lines`.
+fn result_texts(lines: &[String]) -> Vec<String> {
+    (events(lines).into_iter())
+        .filter_map(|event| match event {
+            Event::ToolResult(result) => result.text,
+            _ => None,
+        })
+        .collect()
 }
 
 /// What Claude Code writes for a call refused without a reason, then for one refused with a
 /// reason, without the turns' other lines.
 #[must_use]
 pub fn refused_calls() -> Vec<String> {
-    let refused = |call: &str, meta: Value| {
-        let mut result = tool_result(call, "The user refused this tool use.");
+    let refused = |call: &str, text: &str| {
+        let mut result = tool_result(call, text);
         result["message"]["content"][0]["is_error"] = json!(true);
-        result["tool_result_meta"] = json!([meta]);
         result
     };
     let lines = [
-        refused(
-            "toolu_refused",
-            json!({"id": "toolu_refused", "non_execution_kind": "user-rejected"}),
-        ),
+        refused("toolu_refused", STOPPED_RESULT),
         json!({"type": "result", "subtype": "error_during_execution", "terminal_reason": "aborted_tools"}),
         refused(
             "toolu_explained",
-            json!({"id": "toolu_explained", "non_execution_kind": "permission-rule", "permission_decision": {"decision": "reject", "source": "user_reject"}}),
+            "The user refused this tool use, and said: not now",
         ),
         json!({"type": "result", "subtype": "success"}),
     ];
@@ -1664,20 +1670,20 @@ pub fn moved_call() -> Vec<String> {
     lines.iter().map(Value::to_string).collect()
 }
 
+/// The result Claude Code gives a call that the user stopped, or refused with no reason, in
+/// place of the refusal's message.
+pub const STOPPED_RESULT: &str = "The user doesn't want to proceed with this tool use. The tool \
+    use was rejected (eg. if it was a file edit, the new_string was NOT written to the file). \
+    STOP what you are doing and wait for the user to tell you how to proceed.";
+
 /// What Claude Code writes for a call that an interrupt stops, without the
-/// turn's other lines. The call comes of the message, and its result, marked as rejected by the
-/// user, and the turn's end, which an abort ended, of the interrupt.
+/// turn's other lines. The call comes of the message, and its result, which tells Claude that the
+/// user stopped it, and the turn's end, which an abort ended, of the interrupt.
 #[must_use]
 pub fn stopped_call() -> Vec<String> {
     let call = "toolu_stopped";
-    let mut result = tool_result(
-        call,
-        "The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if \
-         it was a file edit, the new_string was NOT written to the file). STOP what you are doing \
-         and wait for the user to tell you how to proceed.",
-    );
+    let mut result = tool_result(call, STOPPED_RESULT);
     result["message"]["content"][0]["is_error"] = json!(true);
-    result["tool_result_meta"] = json!([{"id": call, "non_execution_kind": "user-rejected"}]);
     let lines = [
         tool_use(
             call,
@@ -2040,8 +2046,7 @@ fn summary(kinds: &[&str], events: &[Event]) -> Vec<String> {
                 Event::MessageKept(id) => ("message kept", vec![id], String::new()),
                 Event::ToolUse(tool_use) => ("tool use", vec![&tool_use.id], String::new()),
                 Event::ToolResult(result) => {
-                    let mark = if result.is_rejected { "rejected" } else { "" };
-                    ("tool result", vec![&result.tool_use_id], mark.to_string())
+                    ("tool result", vec![&result.tool_use_id], String::new())
                 }
                 Event::PermissionCheck {
                     tool_use_id,

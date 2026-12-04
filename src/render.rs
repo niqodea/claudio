@@ -722,13 +722,6 @@ impl Output {
         self.show_notice(notice.quoting(text));
     }
 
-    /// Shows that Claude Code kept the calls in the foreground, for `reason`, so the message
-    /// waits for them to end.
-    pub fn show_unmoved(&mut self, reason: &str) {
-        let notice = Notice::new(NoticeMark::Error, "your message waits for the calls to end");
-        self.show_notice(notice.quoting(reason));
-    }
-
     /// Shows the error of a request to the API, which Claude Code words.
     pub fn show_api_error(&mut self, text: &str) {
         self.show_notice(Notice::new(NoticeMark::Error, "the API request failed").quoting(text));

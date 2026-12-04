@@ -227,6 +227,8 @@ The label row says in bold what the oldest one asks, how many more wait, and the
 Enter on a message refuses the requests, so it needs a second press while any waits.
 Ctrl+Y shows the requests one at a time, and Ctrl+Y or Esc goes back to your message.
 Each request goes to Claude Code as soon as you answer it.
+It keeps its place in the view, marked `answered` or `refused` in its title and in green or red on the label row, and the view moves on to the next request that needs you, so `q w e r` keep naming the same requests while you are in the view.
+The settled requests go once you leave the view.
 
 ### The screen of a request
 
@@ -303,7 +305,7 @@ On such a call, the option to allow reads `allow (dangerous)`, in orange, and as
 The conversation shows a call you allow with the call's tag, like `allowed #01 Bash: Run the tests`.
 A request Claude Code stops waiting for, like one that another client answered through Remote Control, stays where it is, so nothing moves under your keys.
 Its title says `withdrawn`, its key on the label row turns orange, and the rest goes grey, since its options answer nothing.
-What you picked and wrote on it stays, and Ctrl+C removes the request, with a second press when it holds your answers.
+What you picked and wrote on it stays, and Ctrl+C discards the request, with a second press when it holds your answers.
 Enter drafts a message from your answers instead. It waits for a second press, since the request can go just as you press Enter for the question, and then opens the review of your answers, a plan's or a permission's reason too.
 There Space unticks the ones to leave out, and Enter puts the rest in the box, a line each, like `Code style › Arrow function`, above what the box already holds, as one change that `u` takes out.
 The conversation shows `withdrawn #01 Bash: Run the tests`.

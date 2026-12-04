@@ -23,8 +23,8 @@ use serde_json::{Map, Value};
 
 use crate::cut;
 use crate::keys::{
-    ABOUT_ROWS, BLOCK_ROWS, Field, INPUT_ROWS, Mark, PREVIEWED_QUESTION_ROWS, Standing, Tone, View,
-    Withdrawn, questions,
+    ABOUT_ROWS, BLOCK_ROWS, Field, INPUT_ROWS, Mark, PREVIEWED_QUESTION_ROWS, Settled, Standing,
+    Tone, View, Withdrawn, questions,
 };
 use crate::picker::{self, Choice, Cursor, Draft, Form, Move, Pick};
 use crate::protocol::{Answer, Ask, AskKind, Permission, Question};
@@ -59,6 +59,8 @@ struct Request {
     /// What was picked on the review of what a withdrawn request holds, while it shows, before
     /// it goes to the box.
     box_review: Option<Draft>,
+    /// How the user settled it, none while it needs the user.
+    settled: Option<Settled>,
 }
 
 /// A question that waits.
@@ -174,7 +176,9 @@ impl Request {
     }
 
     fn standing(&self) -> Standing {
-        if self.is_withdrawn {
+        if let Some(settled) = self.settled {
+            Standing::Settled(settled)
+        } else if self.is_withdrawn {
             Standing::Withdrawn
         } else if self.is_submitted() {
             Standing::Submitted
@@ -613,6 +617,7 @@ impl Questions {
             review,
             is_withdrawn: false,
             box_review: None,
+            settled: None,
         });
     }
 
@@ -622,30 +627,50 @@ impl Questions {
         self.waiting().count()
     }
 
-    /// What the label row says of the requests, and how many more there are, withdrawn ones
-    /// too: what Claude does while the oldest request waits, or else how many were withdrawn,
-    /// none while the question view holds none.
+    /// What the label row says of the requests that need the user, and how many more there are,
+    /// withdrawn ones too: what Claude does while the oldest request waits, or else how many were
+    /// withdrawn, none while none needs the user.
     pub fn asking(&self) -> Option<(String, usize)> {
-        let more = self.requests.len().checked_sub(1)?;
-        let text = (self.waiting().next()).map_or_else(
-            || format!("{} withdrawn", self.requests.len()),
-            Request::asking,
-        );
+        let open = self
+            .requests
+            .iter()
+            .filter(|request| request.settled.is_none())
+            .count();
+        let more = open.checked_sub(1)?;
+        let text =
+            (self.waiting().next()).map_or_else(|| format!("{open} withdrawn"), Request::asking);
         Some((text, more))
     }
 
+    /// The requests Claude Code waits on.
     fn waiting(&self) -> impl Iterator<Item = &Request> {
-        self.requests.iter().filter(|request| !request.is_withdrawn)
+        (self.requests.iter()).filter(|request| !request.is_withdrawn && request.settled.is_none())
     }
 
-    /// Opens the question view on the request it showed last, or on the last request when that
-    /// one is gone, and returns whether any request waits.
+    /// Opens the question view from the message, with the requests settled the last time it
+    /// showed gone, and returns whether any request needs the user.
+    pub fn reopen(&mut self) -> bool {
+        let before = self.requests[..self.shown.min(self.requests.len())].iter();
+        self.shown -= before.filter(|request| request.settled.is_some()).count();
+        self.requests.retain(|request| request.settled.is_none());
+        self.open()
+    }
+
+    /// Keeps the question view open on the request it shows, or when the user settled that one,
+    /// on the next one that needs the user, round from the first, and returns whether any does.
+    /// A settled request keeps its place until the view opens again, as [`Settled`] says.
     pub fn open(&mut self) -> bool {
-        let Some(last) = self.requests.len().checked_sub(1) else {
-            return false;
-        };
-        self.shown = self.shown.min(last);
-        true
+        let count = self.requests.len();
+        let next = (0..count)
+            .map(|step| (self.shown + step) % count)
+            .find(|&index| self.requests[index].settled.is_none());
+        match next {
+            Some(index) => {
+                self.shown = index;
+                true
+            }
+            None => false,
+        }
     }
 
     /// Moves the question view as `to` says. Next and previous go round the request, where the
@@ -715,6 +740,7 @@ impl Questions {
         let withdrawn = request.withdrawn();
         let view = |label: String, choices, own_label: &str, form| View {
             withdrawn: withdrawn.clone(),
+            settled: request.settled,
             label,
             title: request.kind().to_string(),
             refusal: request.refusal(),
@@ -791,6 +817,9 @@ impl Questions {
     /// empty. A batch of one question has nothing to review, so its answer goes at once. On the
     /// review, it answers the batch once every answer is ticked, and else opens the unticked ones.
     pub fn send(&mut self, draft: Draft) -> Sent {
+        if self.request().settled.is_some() {
+            return Sent::Show;
+        }
         if self.request().is_withdrawn {
             return self.send_withdrawn(draft);
         }
@@ -801,7 +830,8 @@ impl Questions {
                 request.entries[0].draft = draft;
                 return Sent::Show;
             };
-            let ask = Box::new(self.requests.remove(self.shown).ask);
+            let ask = Box::new(request.ask.clone());
+            request.settled = Some(Settled::Answered);
             return Sent::Answered { ask, answer };
         }
         let count = request.entries.len();
@@ -850,7 +880,8 @@ impl Questions {
         if taken.is_empty() {
             return Sent::Show;
         }
-        self.requests.remove(self.shown);
+        request.box_review = None;
+        request.settled = Some(Settled::Drafted);
         let lines: Vec<String> = (taken.iter())
             .map(|(header, answer)| format!("{header} › {answer}"))
             .collect();
@@ -860,33 +891,44 @@ impl Questions {
     /// Marks the request of id `request_id` as withdrawn, since Claude Code no longer waits on
     /// it, and returns what it asked, none when no request waits with that id.
     pub fn withdraw(&mut self, request_id: &str) -> Option<&Ask> {
-        let request = (self.requests.iter_mut())
-            .find(|request| !request.is_withdrawn && request.ask.is_request(request_id))?;
+        let request = (self.requests.iter_mut()).find(|request| {
+            !request.is_withdrawn && request.settled.is_none() && request.ask.is_request(request_id)
+        })?;
         request.is_withdrawn = true;
         Some(&request.ask)
     }
 
-    /// Takes away the request the question view shows, and returns what it asked, to refuse,
-    /// since Claude Code refuses a call's questions together, none for a withdrawn one, which
-    /// Claude Code no longer waits on.
-    pub fn remove_shown(&mut self) -> Option<Ask> {
-        let request = self.requests.remove(self.shown);
-        (!request.is_withdrawn).then_some(request.ask)
+    /// Settles the request the question view shows as refused, and returns what it asked, to
+    /// refuse, since Claude Code refuses a call's questions together.
+    pub fn refuse_shown(&mut self) -> Ask {
+        let request = self.request_mut();
+        request.settled = Some(Settled::Refused);
+        request.ask.clone()
     }
 
-    /// Takes away every request Claude Code waits on, and returns what they asked, to refuse.
-    /// The withdrawn ones stay, with what the user wrote on them, and the view shows the first.
-    pub fn remove_waiting(&mut self) -> Vec<Ask> {
-        let (withdrawn, waiting) =
-            (self.requests.drain(..)).partition(|request| request.is_withdrawn);
-        self.requests = withdrawn;
-        self.shown = 0;
-        waiting.into_iter().map(|request| request.ask).collect()
+    /// Settles the withdrawn request the question view shows as discarded, with what it held.
+    pub fn discard_shown(&mut self) {
+        let request = self.request_mut();
+        request.box_review = None;
+        request.settled = Some(Settled::Discarded);
     }
 
-    /// Takes away the batch the question view shows, answered.
+    /// Settles every request Claude Code waits on as refused, and returns what they asked, to
+    /// refuse. The withdrawn ones stay open, with what the user wrote on them.
+    pub fn refuse_waiting(&mut self) -> Vec<Ask> {
+        (self.requests.iter_mut())
+            .filter(|request| !request.is_withdrawn && request.settled.is_none())
+            .map(|request| {
+                request.settled = Some(Settled::Refused);
+                request.ask.clone()
+            })
+            .collect()
+    }
+
+    /// Settles the batch the question view shows as answered.
     fn answer(&mut self) -> Sent {
-        let request = self.requests.remove(self.shown);
+        let request = self.request_mut();
+        request.settled = Some(Settled::Answered);
         let answers = request.answers();
         let map: Map<String, Value> = request
             .questions()
@@ -897,7 +939,7 @@ impl Questions {
         let mut input = request.ask.input.clone();
         input.insert("answers".to_string(), Value::Object(map));
         Sent::Answered {
-            ask: Box::new(request.ask),
+            ask: Box::new(request.ask.clone()),
             answer: Answer::Allow { input },
         }
     }
@@ -1200,34 +1242,26 @@ mod tests {
         questions.go(Move::ToRequest(3));
         assert_eq!(questions.view().request_index, 0);
         questions.go(Move::NextRequest);
-        assert_eq!(
-            questions
-                .remove_shown()
-                .expect("a waiting request")
-                .tool_use_id,
-            "b"
-        );
-        // The view stays in place, on the request that slid into it
+        assert_eq!(questions.refuse_shown().tool_use_id, "b");
+        // The refused request keeps its place, and the view moves on to the next one
         assert!(questions.open());
         let view = questions.view();
-        assert_eq!((view.title.as_str(), view.request_index), ("Permission", 1));
-        assert_eq!(
-            questions
-                .remove_shown()
-                .expect("a waiting request")
-                .tool_use_id,
-            "c"
-        );
+        assert_eq!((view.title.as_str(), view.request_index), ("Permission", 2));
+        let refused = Standing::Settled(Settled::Refused);
+        assert_eq!(view.requests, [Standing::Open, refused, Standing::Open]);
+        assert_eq!(questions.refuse_shown().tool_use_id, "c");
         assert!(questions.open());
         assert_eq!(questions.view().label, "Database");
-        assert_eq!(
-            questions
-                .remove_shown()
-                .expect("a waiting request")
-                .tool_use_id,
-            "a"
-        );
+        assert_eq!(questions.refuse_shown().tool_use_id, "a");
         assert!(!questions.open());
+        // Opened again, the view holds only what needs the user
+        questions.add(one_question("d"), None, vec![5]);
+        assert!(questions.reopen());
+        let view = questions.view();
+        assert_eq!(
+            (view.requests.as_slice(), view.request_index),
+            ([Standing::Open].as_slice(), 0)
+        );
     }
 
     #[test]
@@ -1251,12 +1285,12 @@ mod tests {
             Some(("asking a question".to_string(), 1))
         );
         // A message refuses only what Claude Code waits on
-        let refused: Vec<String> = (questions.remove_waiting().into_iter())
+        let refused: Vec<String> = (questions.refuse_waiting().into_iter())
             .map(|ask| ask.tool_use_id)
             .collect();
         assert_eq!(refused, ["b"]);
         assert_eq!(questions.asking(), Some(("1 withdrawn".to_string(), 0)));
-        assert!(questions.remove_shown().is_none());
+        questions.discard_shown();
         assert!(!questions.open());
     }
 
@@ -1324,9 +1358,10 @@ mod tests {
         let mut asked = Vec::new();
         while let Some(asking) = questions.asking() {
             asked.push(asking.0);
-            questions.open();
+            // The oldest request that needs the user, as settled ones keep their places
             questions.go(Move::ToRequest(0));
-            questions.remove_shown();
+            questions.open();
+            questions.refuse_shown();
         }
         assert_eq!(
             asked,

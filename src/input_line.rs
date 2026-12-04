@@ -36,8 +36,8 @@ use crate::context::COLD_COLOR;
 use crate::cut::{self, ScreenRow, Whole, cut, cut_before_hidden, cut_path};
 use crate::keys::{
     self, Action, Answering, BLOCK_ROWS, Confirmed, Effect, Ending, Field, Gate, Mark, OnEnding,
-    OnMessage, OnQuestion, PREVIEWED_QUESTION_ROWS, Phase, Reading, SessionKey, Standing, TextKey,
-    Tone, View, Wait, Withdrawn, Writing,
+    OnMessage, OnQuestion, PREVIEWED_QUESTION_ROWS, Phase, Reading, SessionKey, Settled, Standing,
+    TextKey, Tone, View, Wait, Withdrawn, Writing,
 };
 use crate::label::{KeyState, MainLabel, Progress, QuestionLabel};
 use crate::limits::{Level, limit_level};
@@ -1344,7 +1344,7 @@ impl InputLine {
         let place = request_place(view);
         let title = Title {
             kind: &view.title,
-            is_withdrawn: view.withdrawn.is_some(),
+            mark: title_mark(view),
             place: place.as_deref(),
         };
         let stack = stack_lines(&title, &fields, usize::from(rows.stack), columns);
@@ -1400,15 +1400,17 @@ impl InputLine {
     fn answering_hint(&self, view: &View) -> Line {
         if let Some(confirmation) = self.confirmation() {
             Line::from(confirmation)
+        } else if let Some(settled) = view.settled {
+            Line::from(Span::new(settled.word(), settled_color(settled)))
         } else if let Some(withdrawn) = &view.withdrawn {
-            let removes = Hint::new(SessionKey::Stop.key(), "removes").to_string();
+            let discards = Hint::new(SessionKey::Stop.key(), "discards").to_string();
             let enter = |what: &str| Hint::new(TextKey::Enter.key(), what).to_string();
             let keys = match withdrawn {
-                Withdrawn::Empty => removes,
-                Withdrawn::Holding => parts(&[enter("drafts a message"), removes]),
+                Withdrawn::Empty => discards,
+                Withdrawn::Holding => parts(&[enter("drafts a message"), discards]),
                 // The title says it is withdrawn, and the label row needs the room for the keys
                 Withdrawn::Reviewing => {
-                    let keys = ["Space unticks".to_string(), enter("drafts it"), removes];
+                    let keys = ["Space unticks".to_string(), enter("drafts it"), discards];
                     return Line::from(Span::new(parts(&keys), SUBDUED_ON_BAR));
                 }
             };
@@ -1738,6 +1740,7 @@ fn request_names(view: &View) -> Line {
             Standing::Open => SUBDUED_ON_BAR,
             Standing::Submitted => DONE_OR_ADDED,
             Standing::Withdrawn => ATTENTION,
+            Standing::Settled(settled) => settled_color(*settled),
         })
         .collect();
     name_row(
@@ -2021,19 +2024,35 @@ fn mark_columns(mark: &Mark) -> usize {
 /// than one waits.
 struct Title<'a> {
     kind: &'a str,
-    /// Whether Claude Code withdrew the request, which the title marks after the kind.
-    is_withdrawn: bool,
+    /// The word after the kind, as [`title_mark`] gives it.
+    mark: Option<Span>,
     place: Option<&'a str>,
 }
 
-/// Whether the view shows a withdrawn request whose options answer nothing, which is every
-/// screen of it but the review of what it holds.
+/// Whether the view shows a request whose options answer nothing: a settled one, or a withdrawn
+/// one on every screen of it but the review of what it holds.
 fn is_inert(view: &View) -> bool {
-    matches!(view.withdrawn, Some(Withdrawn::Empty | Withdrawn::Holding))
+    view.settled.is_some() || matches!(view.withdrawn, Some(Withdrawn::Empty | Withdrawn::Holding))
 }
 
-/// The mark of a withdrawn request in its title, after the kind.
-const WITHDRAWN_MARK: &str = " · withdrawn";
+/// The word after the kind in the title of a request that no longer waits as it arrived, in the
+/// color its key has: how the user settled it, or that Claude Code withdrew it.
+fn title_mark(view: &View) -> Option<Span> {
+    match (view.settled, &view.withdrawn) {
+        (Some(settled), _) => Some(Span::new(settled.word(), settled_color(settled))),
+        (None, Some(_)) => Some(Span::new("withdrawn", ATTENTION)),
+        (None, None) => None,
+    }
+}
+
+/// The color of a settled request: green for an answer that went on, to Claude or to the box,
+/// and red for one that went nowhere.
+fn settled_color(settled: Settled) -> Style {
+    match settled {
+        Settled::Answered | Settled::Drafted => DONE_OR_ADDED,
+        Settled::Refused | Settled::Discarded => FAILED_OR_REMOVED,
+    }
+}
 
 /// A title across a screen `width` wide: the kind between two dashes, then dashes, then the
 /// place between two dashes at the edge, as fzf labels its preview window. A screen too narrow
@@ -2041,8 +2060,9 @@ const WITHDRAWN_MARK: &str = " · withdrawn";
 fn title_line(title: &Title, width: NonZeroUsize) -> Line {
     let frame = "──  ".width();
     let mut kind = Line::from(Span::new(title.kind, STRONG));
-    if title.is_withdrawn {
-        kind.push(Span::new(WITHDRAWN_MARK, ATTENTION));
+    if let Some(mark) = &title.mark {
+        kind.push(Span::new(" · ", SUBDUED));
+        kind.push(mark.clone());
     }
     let end = (title.place)
         .map(|place| format!(" {place} ──"))
@@ -2573,6 +2593,7 @@ mod tests {
             request_index,
             requests: vec![Standing::Open; requests],
             withdrawn: None,
+            settled: None,
             fields: vec![],
             choices: vec![],
             own_label: String::new(),
@@ -2810,7 +2831,7 @@ mod tests {
     fn the_title_ends_in_the_place_at_the_edge_when_it_fits_whole() {
         let line = |place: &str, count: usize| {
             let title = Title {
-                is_withdrawn: false,
+                mark: None,
                 kind: "Plan",
                 place: Some(place),
             };
@@ -2840,7 +2861,7 @@ mod tests {
         let columns = NonZeroUsize::new(40).expect("40 is not zero");
         let text = |rows| {
             let title = Title {
-                is_withdrawn: false,
+                mark: None,
                 kind: "Questions",
                 place: None,
             };

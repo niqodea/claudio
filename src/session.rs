@@ -221,7 +221,7 @@ impl<'a> Conversation<'a> {
     ) -> Result<Option<(String, bool)>, String> {
         let (text, confirmed) = match outcome {
             Outcome::Act(text, confirmed) => (text, confirmed),
-            Outcome::Questions(text) => return Ok(Some((text, questions.open()))),
+            Outcome::Questions(text) => return Ok(Some((text, questions.reopen()))),
             // Claude Code asked something, which the next round of the loop shows
             Outcome::Break(text) | Outcome::Go(text, _) => return Ok(Some((text, false))),
         };
@@ -311,7 +311,7 @@ impl<'a> Conversation<'a> {
     /// Refuses every question that waits. A message or a command the user sends refuses them
     /// first, so that Enter names its loss, as [`crate::keys::Writing`] says.
     fn refuse_questions(&mut self, questions: &mut Questions) -> Result<(), String> {
-        for ask in questions.remove_waiting() {
+        for ask in questions.refuse_waiting() {
             self.reply(&ask, Answer::Deny)?;
         }
         Ok(())
@@ -359,13 +359,12 @@ impl<'a> Conversation<'a> {
             },
             // Claude Code takes or refuses a call's questions together
             OnQuestion::Refuse { .. } => {
-                if let Some(ask) = questions.remove_shown() {
-                    self.reply(&ask, Answer::Deny)?;
-                }
+                let ask = questions.refuse_shown();
+                self.reply(&ask, Answer::Deny)?;
                 questions.open()
             }
             OnQuestion::Discard { .. } => {
-                questions.remove_shown();
+                questions.discard_shown();
                 questions.open()
             }
             OnQuestion::End(_) => return Ok(None),

@@ -319,6 +319,7 @@ impl ToolResult {
     }
 }
 
+#[derive(Clone)]
 pub struct Ask {
     request_id: String,
     pub tool_use_id: String,
@@ -336,6 +337,7 @@ impl Ask {
     }
 }
 
+#[derive(Clone)]
 pub enum AskKind {
     /// Whether the tool may run.
     Permission(Permission),
@@ -347,6 +349,7 @@ pub enum AskKind {
 }
 
 /// What Claude Code tells of a tool use it asks the user about.
+#[derive(Clone)]
 pub struct Permission {
     /// The tool's name for a person, like `Search Files` for an MCP tool, or the tool's own name.
     pub name: String,
@@ -363,7 +366,7 @@ pub struct Permission {
     pub is_guarded: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Question {
     #[serde(rename = "question")]
     pub text: String,
@@ -375,7 +378,7 @@ pub struct Question {
     pub is_multi_select: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub struct Choice {
     pub label: String,
     pub description: String,

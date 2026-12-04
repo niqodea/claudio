@@ -150,13 +150,41 @@ pub enum Tone {
     Added,
 }
 
-/// Where a request that waits stands, which its key shows.
+/// Where a request of the question view stands, which its key shows.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Standing {
     Open,
     /// Every question of it is submitted.
     Submitted,
     Withdrawn,
+    Settled(Settled),
+}
+
+/// How the user settled a request, which keeps its place in the question view until the view
+/// closes, so the keys `q w e r` name the same requests for as long as the user is in the view,
+/// as a browser keeps each tab in place while the user closes tabs one after another.
+/// Ref: <https://wiki.mozilla.org/Firefox/Features/Close_tabs_without_resize>, whose goal is
+/// closing many tabs without moving the mouse pointer
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Settled {
+    Answered,
+    Refused,
+    /// A withdrawn request whose answers the user drafted a message from.
+    Drafted,
+    /// A withdrawn request that the user took away with what it held.
+    Discarded,
+}
+
+impl Settled {
+    /// The word the title shows after the request's kind.
+    pub fn word(self) -> &'static str {
+        match self {
+            Settled::Answered => "answered",
+            Settled::Refused => "refused",
+            Settled::Drafted => "drafted",
+            Settled::Discarded => "discarded",
+        }
+    }
 }
 
 /// A request that Claude Code withdrew, which answers nothing, as the question view shows it.
@@ -192,6 +220,9 @@ pub struct View {
     pub requests: Vec<Standing>,
     /// Where the request stands once Claude Code withdrew it, none while Claude Code waits on it.
     pub withdrawn: Option<Withdrawn>,
+    /// How the user settled the request, none while it needs the user. A settled request shows
+    /// as it was, and no key acts on it.
+    pub settled: Option<Settled>,
     /// What the block of `BLOCK_ROWS` rows under the title shows: a question's text, a plan, or
     /// a call's fields and reason.
     pub fields: Vec<Field>,
@@ -704,6 +735,7 @@ impl Reading for Answering {
     /// that edit and move act through it.
     fn effect(&self, action: Action, stakes: Stakes) -> Option<OnQuestion> {
         match action {
+            Action::Session(SessionKey::Stop) if self.view.settled.is_some() => None,
             Action::Session(SessionKey::Stop) => Some(match self.view.withdrawn {
                 Some(Withdrawn::Empty) => OnQuestion::Discard { discards: false },
                 Some(Withdrawn::Holding | Withdrawn::Reviewing) => {
@@ -977,6 +1009,7 @@ mod tests {
                 request_index: 0,
                 requests: vec![Standing::Open],
                 withdrawn: None,
+                settled: None,
                 fields: vec![],
                 choices: vec![],
                 own_label: String::new(),

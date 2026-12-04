@@ -67,3 +67,12 @@ A notice that waits for the user also leaves the label row as it was once the us
 - Ref: <https://www.w3.org/WAI/WCAG22/Understanding/timing-adjustable.html>, WCAG 2.2.1, on time limits the user cannot turn off, adjust or extend
 - Ref: <https://ux.redhat.com/patterns/alert/accessibility/>, which prefers a notice that stays until dismissed, and keeps critical information out of a notice that goes after a set time
 - Ref: <https://design.sis.gov.uk/components/toast/accessibility>, which never lets a notice with an action go after a set time
+
+## Places that keys name
+
+Where a key names a place, like `q w e r` name the requests that wait, each place keeps what it holds for as long as the user is on that screen.
+A request the user answers, refuses or discards stays in its place, marked, and the view moves on to the next one that needs the user, so the next key lands where the user expects.
+The settled requests go once the user leaves the view, and the places fill again when it opens.
+Browsers keep tabs in place the same way while the user closes one after another, and lay them out again once the pointer leaves the tab strip.
+
+- Ref: <https://wiki.mozilla.org/Firefox/Features/Close_tabs_without_resize>, Firefox's feature for closing many tabs without moving the mouse pointer

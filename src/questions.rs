@@ -162,6 +162,12 @@ impl Request {
             .collect()
     }
 
+    /// Whether no key answers the request: once settled, and once withdrawn, but on the review
+    /// of what it holds.
+    fn is_inert(&self) -> bool {
+        self.settled.is_some() || (self.is_withdrawn && self.box_review.is_none())
+    }
+
     /// Where the request stands once withdrawn, none while Claude Code waits on it.
     fn withdrawn(&self) -> Option<Withdrawn> {
         if !self.is_withdrawn {
@@ -709,10 +715,16 @@ impl Questions {
         if let Some(review) = &request.box_review {
             return review.clone();
         }
-        match request.entries.get(request.shown) {
+        let mut draft = match request.entries.get(request.shown) {
             Some(entry) => entry.draft.clone(),
             None => request.review.clone(),
+        };
+        // No key writes on a request that no key answers, so its cursor waits on the list, where
+        // the keys that move among the questions and the requests act, as on any request
+        if request.is_inert() && draft.pick.cursor == Cursor::Writing {
+            draft.pick.cursor = Cursor::Own;
         }
+        draft
     }
 
     /// Keeps `draft` on the question shown, or on the review.
@@ -1292,6 +1304,15 @@ mod tests {
         assert_eq!(questions.asking(), Some(("1 withdrawn".to_string(), 0)));
         questions.discard_shown();
         assert!(!questions.open());
+    }
+
+    #[test]
+    fn a_withdrawn_request_takes_the_cursor_out_of_the_users_answer_and_keeps_the_text() {
+        let mut questions = Questions::default();
+        questions.add(one_question("a"), None, vec![1]);
+        questions.keep_draft(draft(Cursor::Writing, "half written"));
+        questions.withdraw("request-a");
+        assert_eq!(questions.draft(), draft(Cursor::Own, "half written"));
     }
 
     #[test]

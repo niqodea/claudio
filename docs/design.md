@@ -31,9 +31,12 @@ What claudio sent tells nothing of what Claude Code did with it: a message can w
 claudio shows an act of its own only where Claude Code reports nothing of it, like allowing a call, and keeps a model of its own only for what Claude Code does not report, like the age of the cache.
 So a refusal shows as the result Claude Code gives the refused call, rather than as a line of claudio's that hides that result.
 `src/contract.rs` checks each report claudio relies on against the real Claude Code.
+claudio reads a report's structure only where a line needs it, like the answers in the result of Claude's questions, and shows any other report by its text, so a change to a part claudio does not read changes nothing on screen.
 
 - Ref: <https://github.com/kubernetes/community/blob/master/contributors/devel/sig-architecture/api-conventions.md>, where "fields in `status` should be the most recent observations of actual state", and the system is "level-based rather than edge-based", which "enables robust behavior in the presence of missed intermediate state changes"
 - Ref: <https://builder.aws.com/content/3F08f7GPFiZMCgXD8gny6OjxR0Z/challenges-with-distributed-systems>, where a client "doesn’t always know if the request succeeded"
+- Ref: `tool_use_result` of `SDKUserMessage` in the Agent SDK's `sdk.d.ts`, the tool's output as a structure, which says to "render from it instead of parsing the tool_result text"
+- Ref: <https://martinfowler.com/bliki/TolerantReader.html>, "only take the elements you need, ignore anything you don't", so as "to allow the provider to make any change that ought not to break your code"
 - Ref: <https://react.dev/reference/react/useOptimistic>, the accepted exception, a prediction shown for speed, which holds only while it waits: "Optimistic state only renders while an Action is in progress"
 
 ## The scrollback

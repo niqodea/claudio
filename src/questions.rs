@@ -65,10 +65,8 @@ struct Entry {
 pub enum Sent {
     /// The request still waits for answers.
     Show,
-    /// The request is answered: each question's header with its answer, none for a plan or a
-    /// permission, and the reply to its call.
+    /// The request is answered, with the reply to its call.
     Answered {
-        answers: Vec<(String, String)>,
         /// Boxed, since the input of a call keeps its fields' order, which takes room.
         ask: Box<Ask>,
         answer: Answer,
@@ -691,11 +689,7 @@ impl Questions {
                 return Sent::Show;
             };
             let ask = Box::new(self.requests.remove(self.shown).ask);
-            return Sent::Answered {
-                answers: Vec::new(),
-                ask,
-                answer,
-            };
+            return Sent::Answered { ask, answer };
         }
         let count = request.entries.len();
         if index == count {
@@ -747,7 +741,6 @@ impl Questions {
         let mut input = request.ask.input.clone();
         input.insert("answers".to_string(), Value::Object(map));
         Sent::Answered {
-            answers,
             ask: Box::new(request.ask),
             answer: Answer::Allow { input },
         }
@@ -909,14 +902,12 @@ mod tests {
         assert_eq!(review.form, Form::Review);
         assert_eq!(review.choices[1].label, "Checks: Lint, Types");
         let Sent::Answered {
-            answers,
             answer: Answer::Allow { input },
             ..
         } = questions.send(questions.draft())
         else {
             panic!("the batch's answers");
         };
-        assert_eq!(answers[0], ("Database".to_string(), "SQLite".to_string()));
         assert_eq!(
             input["answers"],
             json!({"Which database?": "SQLite", "Which checks?": "Lint, Types"})
@@ -1011,10 +1002,14 @@ mod tests {
         let mut questions = Questions::default();
         questions.add(one_question("a"), None, vec![1]);
         assert!(questions.view().sends_at_once);
-        let Sent::Answered { answers, .. } = questions.send(draft(Cursor::Option(1), "")) else {
+        let Sent::Answered {
+            answer: Answer::Allow { input },
+            ..
+        } = questions.send(draft(Cursor::Option(1), ""))
+        else {
             panic!("the answer, with no review");
         };
-        assert_eq!(answers.len(), 1);
+        assert_eq!(input["answers"].as_object().map(Map::len), Some(1));
         assert_eq!(questions.count(), 0);
     }
 

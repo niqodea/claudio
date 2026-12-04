@@ -17,6 +17,7 @@
 //! Ref: <https://martinfowler.com/bliki/ContractTest.html>, on checking a test double against
 //! the real service
 
+use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::path::Path;
 use std::process::{Child, ChildStdin, Stdio};
@@ -1727,23 +1728,34 @@ pub(crate) fn a_rate_limit_event_has_every_window(claude: &Live) -> Result<(), S
 /// connects through, a certificate for that host that Claude Code trusts, and a fake login that
 /// Claude Code accepts, too much for one check.
 pub(crate) fn the_usage_is_shared_for_a_minute(claude: &Live) -> Result<(), String> {
-    let mut run = claude.start()?;
+    let debug = tempfile::NamedTempFile::new()
+        .map_err(|error| format!("cannot create a file for Claude Code's debug log: {error}"))?;
+    let debug_path = debug.path().to_string_lossy().to_string();
+    let mut run = claude.start_with(&["--debug-file", &debug_path], &[], &[])?;
     run.send(&protocol::Command::Initialize)?;
     let config = limits::config_path().ok_or("Claude Code's config directory is unknown")?;
+    // Claude Code judges the copy's age as it takes the ask, so a copy under a minute old then
+    // is the one it answers from, even past a minute by the time the answer arrives
+    let asked_at = SystemTime::now();
     ask_usage(&mut run)?;
     let deadline = Instant::now() + claude.timeout;
     let first = loop {
         if let Some(copy) = limits::read_copy(&config)
-            && SystemTime::now()
-                .duration_since(copy.fetched_at)
-                .unwrap_or_default()
-                < MINUTE
+            && asked_at.duration_since(copy.fetched_at).unwrap_or_default() < MINUTE
         {
             break copy;
         }
         if Instant::now() >= deadline {
+            // Claude Code saves no copy when the usage endpoint refuses the fetch, as with a
+            // 429, and its debug log tells the endpoint's answer, which `get_usage` does not
+            let fetches: Vec<String> = (fs::read_to_string(debug.path()).unwrap_or_default())
+                .lines()
+                .filter(|line| line.contains("fetchUtilization"))
+                .map(str::to_string)
+                .collect();
             return Err(format!(
-                "Claude Code kept no copy of the usage under a minute old in {:?}",
+                "Claude Code kept no copy of the usage under a minute old in {:?}, and its debug \
+                 log tells of the fetch: {fetches:?}",
                 claude.timeout
             ));
         }

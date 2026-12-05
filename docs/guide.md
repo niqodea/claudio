@@ -21,14 +21,16 @@ For why claudio works as it does, read [the design document](design.md).
 ## Starting claudio
 
 ```
-usage: claudio [--resume <id>] [--settings <file>] [--plugin-dir <dir>] [--command <command>]
+usage: claudio [--resume <id>] [--settings <file>] [--plugin-dir <dir>] [--tools <tools>]
+               [--system-prompt-file <file>] [--command <command>]
        claudio claude install
        claudio claude check [--paid]
        claudio claude run [<argument>...]
 ```
 
 claudio runs Claude Code in its non-interactive mode, `claude -p`.
-claudio takes a few of `claude`'s options under the same names and passes them on to Claude Code: `--resume <id>`, `--settings <file>` and `--plugin-dir <dir>`.
+claudio takes a few of `claude`'s options under the same names and passes them on to Claude Code: `--resume <id>`, `--settings <file>`, `--plugin-dir <dir>`, `--tools <tools>` and `--system-prompt-file <file>`.
+Claude Code records the system prompt on a session's first request and sends that record again on every resume until the session is compacted, so `--system-prompt-file` changes only a new session.
 Any other argument stops claudio with the usage line, which `--help` also prints.
 
 `--command <command>` runs one of Claude Code's commands as the session starts.

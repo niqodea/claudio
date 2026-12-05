@@ -757,10 +757,17 @@ struct Start {
 /// when another command uses a flag name
 /// Ref: <https://docs.astral.sh/uv/pip/compatibility/>, where `uv pip` takes a subset of `pip`'s
 /// options and adds the missing ones "based on user demand"
-const CLAUDE_OPTIONS: [&str; 3] = ["--resume", "--settings", "--plugin-dir"];
+const CLAUDE_OPTIONS: [&str; 5] = [
+    "--resume",
+    "--settings",
+    "--plugin-dir",
+    "--tools",
+    "--system-prompt-file",
+];
 
 const USAGE: &str = "\
-usage: claudio [--resume <id>] [--settings <file>] [--plugin-dir <dir>] [--command <command>]
+usage: claudio [--resume <id>] [--settings <file>] [--plugin-dir <dir>] [--tools <tools>]
+               [--system-prompt-file <file>] [--command <command>]
        claudio claude install
        claudio claude check [--paid]
        claudio claude run [<argument>...]";
@@ -1171,12 +1178,25 @@ mod tests {
                 "--settings",
                 "a.json",
                 "--plugin-dir",
-                "mod"
+                "mod",
+                "--tools",
+                "Bash,AskUserQuestion",
+                "--system-prompt-file",
+                "lean.md"
             ]),
             Ok(Some(Start {
-                options: ["--settings", "a.json", "--plugin-dir", "mod"]
-                    .map(String::from)
-                    .to_vec(),
+                options: [
+                    "--settings",
+                    "a.json",
+                    "--plugin-dir",
+                    "mod",
+                    "--tools",
+                    "Bash,AskUserQuestion",
+                    "--system-prompt-file",
+                    "lean.md"
+                ]
+                .map(String::from)
+                .to_vec(),
                 command: Some("loop 30m".into()),
             }))
         );

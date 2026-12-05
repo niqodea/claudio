@@ -12,7 +12,7 @@ Below the conversation sit a label row and a small input box.
 - **Built around vi**: vim's keys run the whole interface, like `:` for Claude Code's commands.
 - **A calm screen**: nothing on screen moves unless there is something new to read.
 - **Word wrap that survives a resize**: with [a patched tmux](https://github.com/niqodea/tmux/compare/7bc2715e...e0253c9c), Claude's prose wraps at spaces, and each line still copies whole and wraps again when you resize.
-- **Your plan, not API prices**: claudio runs the official Claude Code, which you sign in to yourself, so your Claude subscription pays, where third-party tools need an API key.
+- **Your plan, not API prices**: claudio is a frontend for the official Claude Code, not a replacement for it. It starts the unmodified `claude -p` with your own sign-in and only reads and writes its JSON stream, which Anthropic [counts against your Claude subscription](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan). Tools that replace Claude Code need an API key or bill your usage per token.
 
 ## Install
 

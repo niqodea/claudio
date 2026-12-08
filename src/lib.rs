@@ -101,7 +101,9 @@ struct Shared {
     /// each once Claude Code takes it up, as for a message.
     sent_commands: Vec<SentCommand>,
     /// What the keys asked Claude Code to take back, a key each, in the order of the keys, until
-    /// the box gets it.
+    /// the box gets it. The box gets a message only once Claude Code dropped it, rather than at
+    /// the key, since Claude can read it before the withdrawal arrives, and the box would then
+    /// hold a message Claude read, which a careless Enter sends twice.
     taking_back: VecDeque<TakeBack>,
     /// What Claude Code took back out of its queue that the box has not taken yet, a key's worth
     /// each, in the order of the keys.

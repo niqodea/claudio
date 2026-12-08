@@ -300,6 +300,9 @@ impl<'a> Conversation<'a> {
     /// Stops Claude's turn as `stop` says: the turn that waits on questions ends as they are
     /// refused, and another one with an interrupt. The queued messages are taken back first,
     /// since Claude Code reads what still waits once the turn stops.
+    ///
+    /// Undocumented: [`crate::contract::a_refused_calls_result_holds_the_refusal`], where a
+    /// refusal with no reason ends the turn
     fn stop_turn(&mut self, stop: &Stopping, questions: &mut Questions) -> Result<(), String> {
         self.withdraw(&stop.queued, Withdrawal::Stop)?;
         match stop.how {

@@ -124,8 +124,8 @@ struct TakeBack {
     messages: Vec<AskedBack>,
 }
 
-/// A queued message that a key asked back, which waits for Claude Code's answer until
-/// `is_taken`.
+/// A queued message that a key asked back, which waits in Claude Code's queue until Claude Code
+/// drops it, which makes it `is_taken`, or Claude reads it, which takes it out of the key.
 struct AskedBack {
     message: Queued,
     is_taken: bool,
@@ -265,13 +265,10 @@ impl Shared {
         (!calls.is_empty()).then_some(MakeWay { calls })
     }
 
-    /// Takes the message `id` out of the queue, or out of the key that asked it back, and gives
-    /// its text, when it waits there.
+    /// Takes the message `id` out of the queue, and gives its text, when it waits there.
     fn take_queued(&mut self, id: &str) -> Option<String> {
-        if let Some(index) = self.queue.iter().position(|queued| queued.id == id) {
-            return Some(self.queue.remove(index).text);
-        }
-        self.take_asked_back(id).map(|message| message.text)
+        let index = self.queue.iter().position(|queued| queued.id == id)?;
+        Some(self.queue.remove(index).text)
     }
 
     /// Takes the message `id` out of the key that asked it back, when it is there.
@@ -308,26 +305,33 @@ impl Shared {
     }
 
     /// Shows what the user sent with the id `id`, a message or a command, once Claude Code takes
-    /// it up, where it takes it up, as docs/design.md tells.
+    /// it up, where it takes it up, as docs/design.md tells. Claude can read a message that a
+    /// key asked back before Claude Code takes it back, which the label row then says.
     fn note_read(&mut self, id: &str) {
         if let Some(text) = self.take_queued(id) {
             self.output.show_message(&text);
-            // Claude can read a message that a key asked back, before Claude Code answers
+        } else if let Some(message) = self.take_asked_back(id) {
+            self.output.show_message(&message.text);
+            self.is_withdrawal_late = true;
             self.release_withdrawn();
         } else if let Some(command) = self.take_command(id) {
             self.output.show_command(&command);
         }
     }
 
-    /// Says that Claude Code dropped what the user sent with the id `id`, a message or a command,
-    /// while it waited, though nobody asked it back. Claude Code drops a waiting message only
-    /// when a client asks it back, or for an interrupt that asks it to, which claudio never
-    /// sends, so this shows only once Claude Code changes. A message the user asked back goes to
-    /// the box instead, once Claude Code answers the request.
+    /// Notes that Claude Code dropped what the user sent with the id `id`, a message or a
+    /// command, while it waited. A message a key asked back goes to the box, with the other
+    /// messages of its key. Claude Code drops a waiting message only when a client asks it back,
+    /// or for an interrupt that asks it to, which claudio never sends, so the conversation says
+    /// so for any other only once Claude Code changes.
     ///
     /// Read in Claude Code's bundle, in its description of `command_lifecycle`'s `cancelled`
+    ///
+    /// Undocumented: [`crate::contract::a_queued_message_is_withdrawn_until_claude_reads_it`]
     fn note_dropped(&mut self, id: &str) {
-        if self.asked_back(id).is_some() {
+        if let Some(asked) = self.asked_back(id) {
+            asked.is_taken = true;
+            self.release_withdrawn();
             return;
         }
         let text = (self.take_queued(id))
@@ -355,32 +359,9 @@ impl Shared {
         });
     }
 
-    /// Notes that Claude Code took the message `id` back out of its queue.
-    fn note_withdrawn(&mut self, id: &str) {
-        if let Some(asked) = self.asked_back(id) {
-            asked.is_taken = true;
-        }
-        self.release_withdrawn();
-    }
-
-    /// Notes that Claude Code kept the message `id`. Claude read it before the request to take
-    /// it back, as the conversation showed, or Claude Code keeps it waiting, as for a turn that
-    /// an interrupt stopped and that waits to run again, so it goes back to the queue.
-    ///
-    /// Ref: <https://unpkg.com/@anthropic-ai/claude-agent-sdk@0.3.325/sdk.d.ts>, on
-    /// `SDKControlCancelAsyncMessageRequest`, "a no-op [...] for the queued re-run of an
-    /// interrupted turn"
-    fn note_kept(&mut self, id: &str) {
-        match self.take_asked_back(id) {
-            Some(message) => self.queue.push(message),
-            None => self.is_withdrawal_late = true,
-        }
-        self.release_withdrawn();
-    }
-
-    /// Gives the box the messages each key took back, as one text, oldest first, once Claude
-    /// Code answered about every message the key asked back, key by key in the order of the
-    /// keys, so one undo takes a key's messages out.
+    /// Gives the box the messages each key took back, as one text, oldest first, once every
+    /// message the key asked back left Claude Code's queue, key by key in the order of the keys,
+    /// so one undo takes a key's messages out.
     fn release_withdrawn(&mut self) {
         while let Some(key) = self.taking_back.front() {
             if key.messages.iter().any(|asked| !asked.is_taken) {
@@ -446,8 +427,6 @@ impl Shared {
             }
             Event::MessageRead(id) => self.note_read(&id),
             Event::MessageDropped(id) => self.note_dropped(&id),
-            Event::MessageWithdrawn(id) => self.note_withdrawn(&id),
-            Event::MessageKept(id) => self.note_kept(&id),
             Event::TurnEnd(end) => {
                 self.output.show_turn_end(&end);
                 forward(Input::TurnEnded);
@@ -1081,9 +1060,9 @@ mod tests {
         queue(&mut shared, "a", "first");
         queue(&mut shared, "b", "second");
         shared.ask_back(&["a".to_string(), "b".to_string()], Withdrawal::Stop);
-        note_all(&mut shared, vec![Event::MessageWithdrawn("b".to_string())]);
+        note_all(&mut shared, vec![Event::MessageDropped("b".to_string())]);
         assert!(shared.withdrawn.is_empty());
-        note_all(&mut shared, vec![Event::MessageWithdrawn("a".to_string())]);
+        note_all(&mut shared, vec![Event::MessageDropped("a".to_string())]);
         let withdrawn: Vec<(&str, Withdrawal)> = (shared.withdrawn.iter())
             .map(|message| (message.text.as_str(), message.withdrawal))
             .collect();
@@ -1099,7 +1078,7 @@ mod tests {
         queue(&mut shared, "c", "third");
         shared.ask_back(&["c".to_string()], Withdrawal::Pop);
         shared.ask_back(&["a".to_string(), "b".to_string()], Withdrawal::Stop);
-        let withdrawn = |id: &str| Event::MessageWithdrawn(id.to_string());
+        let withdrawn = |id: &str| Event::MessageDropped(id.to_string());
         note_all(&mut shared, vec![withdrawn("b"), withdrawn("a")]);
         assert!(shared.withdrawn.is_empty());
         note_all(&mut shared, vec![withdrawn("c")]);
@@ -1116,13 +1095,24 @@ mod tests {
     }
 
     #[test]
-    fn a_message_claude_code_keeps_waiting_is_not_already_sent() {
+    fn a_message_claude_code_drops_after_refusing_its_withdrawal_goes_to_the_box() {
         let mut shared = shared();
         queue(&mut shared, "a", "first");
         shared.ask_back(&["a".to_string()], Withdrawal::Pop);
-        note_all(&mut shared, vec![Event::MessageKept("a".to_string())]);
+        // Claude Code answers so for a message it holds before its queue, which its queue's
+        // drain drops later
+        let kept = serde_json::json!({"type": "control_response", "response": {"subtype": "success", "request_id": "withdraw-a", "response": {"cancelled": false}}});
+        let lines = [kept.to_string(), contract::lifecycle("a", "cancelled")];
+        let events = (lines.iter())
+            .flat_map(|line| read_events(line).expect("a readable line"))
+            .collect();
+        note_all(&mut shared, events);
+        let withdrawn: Vec<&str> = (shared.withdrawn.iter())
+            .map(|message| message.text.as_str())
+            .collect();
+        assert_eq!(withdrawn, ["first"]);
         assert!(!shared.is_withdrawal_late);
-        assert_eq!(shared.queued_ids(), ["a"]);
+        assert_eq!(shared.output.take_lines(), Vec::new());
     }
 
     #[test]

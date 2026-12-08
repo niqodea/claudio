@@ -688,9 +688,13 @@ pub(crate) fn a_queued_message_is_told_as_claude_reads_it(fake: &Hermetic) -> Re
 }
 
 /// Seen with Claude Code: `cancel_async_message` takes a message back out of the queue until
-/// Claude reads it. Claude Code then says `cancelled` in `command_lifecycle`, and answers
-/// `cancelled: true` with the message's id. Once Claude read the message, it answers
-/// `cancelled: false` with no id, and Claude goes on with the message.
+/// Claude reads it, and Claude Code then says `cancelled` in `command_lifecycle`. Once Claude
+/// read the message, which `started` says, the withdrawal changes nothing.
+///
+/// Read in Claude Code's bundle: a message that Claude Code holds before its queue, like behind
+/// a model change, is marked instead, and the queue's drain says `cancelled` once it comes to
+/// it. So `command_lifecycle` tells where every message ends, while the withdrawal's answer
+/// tells only what the request did at once.
 pub(crate) fn a_queued_message_is_withdrawn_until_claude_reads_it(
     fake: &Hermetic,
 ) -> Result<(), String> {
@@ -717,7 +721,7 @@ pub(crate) fn a_queued_message_is_withdrawn_until_claude_reads_it(
     compare(WITHDRAWAL_KINDS, &lines, &withdrawn_messages())
 }
 
-const WITHDRAWAL_KINDS: &[&str] = &["message read", "message withdrawn", "message kept"];
+const WITHDRAWAL_KINDS: &[&str] = &["message read", "message dropped"];
 
 /// What Claude Code writes for two messages sent while Claude writes the turn's last reply, the
 /// second withdrawn at once and the first once Claude read it, without the turns' other lines.
@@ -2054,8 +2058,7 @@ fn summary(kinds: &[&str], events: &[Event]) -> Vec<String> {
                 Event::SessionId(session) => ("session", vec![session], String::new()),
                 Event::TurnEnd(end) => ("turn end", vec![], format!("{end:?}")),
                 Event::MessageRead(id) => ("message read", vec![id], String::new()),
-                Event::MessageWithdrawn(id) => ("message withdrawn", vec![id], String::new()),
-                Event::MessageKept(id) => ("message kept", vec![id], String::new()),
+                Event::MessageDropped(id) => ("message dropped", vec![id], String::new()),
                 Event::ToolUse(tool_use) => ("tool use", vec![&tool_use.id], String::new()),
                 Event::ToolResult(result) => {
                     ("tool result", vec![&result.tool_use_id], String::new())

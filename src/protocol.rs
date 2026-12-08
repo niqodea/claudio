@@ -112,11 +112,6 @@ pub enum Event {
     /// Claude Code dropped the message with this id, which claudio sent, unless Claude read it
     /// already.
     MessageDropped(String),
-    /// Claude Code took the message with this id back out of its queue, as claudio asked.
-    MessageWithdrawn(String),
-    /// Claude Code kept the message with this id, which claudio asked to take back, since Claude
-    /// read it already.
-    MessageKept(String),
     /// The end of a turn.
     TurnEnd(TurnEnd),
     /// What Claude Code predicts the user sends next, after a turn.
@@ -1025,11 +1020,9 @@ fn read_response(request_id: &str, response: Option<Value>) -> Result<Vec<Event>
                 .unwrap_or_else(|error| vec![Event::Incompatible(error)]))
         }
         MCP_REQUEST_ID => read_mcp_status(response),
-        _ if let Some(id) = request_id.strip_prefix(WITHDRAW_REQUEST_PREFIX) => {
-            read_withdrawal(id, response)
-        }
-        // The other requests sent are interrupts, moves to the background and stops of tasks,
-        // whose success needs no word, and asks for the plan's usage, whose answer can hold an old
+        // The other requests sent are interrupts, moves to the background, stops of tasks and
+        // withdrawals, whose success needs no word, since `command_lifecycle` tells where each
+        // message ends, and asks for the plan's usage, whose answer can hold an old
         // share with nothing to tell so
         _ => Ok(vec![]),
     }
@@ -1116,27 +1109,6 @@ fn read_mcp_status(response: Option<Value>) -> Result<Vec<Event>, String> {
     let status: McpStatus = serde_json::from_value(response.unwrap_or_default())
         .map_err(|error| format!("Unreadable MCP status from Claude Code: {error}"))?;
     Ok(vec![Event::McpServers(status.mcp_servers)])
-}
-
-/// Whether Claude Code took the message `id` back out of its queue, from the answer to the
-/// withdrawal, which names the message only when it did.
-///
-/// Undocumented: [`crate::contract::a_queued_message_is_withdrawn_until_claude_reads_it`]
-fn read_withdrawal(id: &str, response: Option<Value>) -> Result<Vec<Event>, String> {
-    let answer: CancelAnswer = serde_json::from_value(response.unwrap_or_default())
-        .map_err(|error| format!("Unreadable withdrawal from Claude Code: {error}"))?;
-    let id = id.to_string();
-    Ok(vec![if answer.cancelled {
-        Event::MessageWithdrawn(id)
-    } else {
-        Event::MessageKept(id)
-    }])
-}
-
-/// Claude Code's answer to `cancel_async_message`.
-#[derive(Deserialize)]
-struct CancelAnswer {
-    cancelled: bool,
 }
 
 /// Claude Code's copy of its last fetch of the plan's usage, from `config`, the text of its
@@ -1917,20 +1889,6 @@ mod tests {
         assert!(matches!(
             read_events(&cancelled.to_string()).expect("a readable line").as_slice(),
             [Event::MessageDropped(id)] if id == "m"
-        ));
-    }
-
-    #[test]
-    fn a_withdrawal_names_the_message_whether_claude_code_took_it_back_or_kept_it() {
-        let events: Vec<Event> = (contract::withdrawn_messages().iter())
-            .flat_map(|line| read_events(line).expect("a readable line"))
-            .filter(|event| matches!(event, Event::MessageWithdrawn(_) | Event::MessageKept(_)))
-            .collect();
-        let [first, second] = contract::QUEUED_MESSAGE_IDS;
-        assert!(matches!(
-            events.as_slice(),
-            [Event::MessageWithdrawn(withdrawn), Event::MessageKept(kept)]
-                if withdrawn == second && kept == first
         ));
     }
 

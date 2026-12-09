@@ -104,7 +104,11 @@ impl Setup {
 }
 
 /// The checks, by setup.
-pub const CHECKS: [Check; 31] = [
+pub const CHECKS: [Check; 32] = [
+    Check {
+        name: "the sign-in status tells when it ends",
+        setup: Setup::Live(the_sign_in_status_tells_when_it_ends),
+    },
     Check {
         name: "a slow permission check is told",
         setup: Setup::Hermetic(a_slow_permission_check_is_told),
@@ -361,6 +365,31 @@ pub(crate) fn the_start_tells_every_fact_of_the_status(claude: &Live) -> Result<
     } else {
         Err(format!("the start tells no {}", missing.join(", no ")))
     }
+}
+
+/// `claude auth status --json` names when a claude.ai sign-in ends for good, at the latest, as
+/// `loginExpiresAt`, an ISO 8601 time, and writes it as null for a credential with no such end.
+/// Learned from blog posts on Claude Code 2.1.318 and later, and from running it, as no doc of
+/// Anthropic's names the field.
+pub(crate) fn the_sign_in_status_tells_when_it_ends(live: &Live) -> Result<(), String> {
+    let output = std::process::Command::new(live.program)
+        .args(claude_code::AUTH_STATUS)
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|error| format!("cannot start {}: {error}", live.program.display()))?;
+    // The fixture is read as the real status is, so the unit tests read what Claude Code writes
+    claude_code::read_sign_in_end(sign_in_status(None).as_bytes())?;
+    claude_code::read_sign_in_end(&output.stdout).map(|_| ())
+}
+
+/// The arguments of the sign-in's status, for the fake to answer.
+pub use crate::claude_code::AUTH_STATUS;
+
+/// What `claude auth status --json` writes for a claude.ai sign-in that ends at `ends` at the
+/// latest, or for a credential with no such end, when none.
+#[must_use]
+pub fn sign_in_status(ends: Option<&str>) -> String {
+    json!({"loggedIn": true, "authMethod": "claude.ai", "loginExpiresAt": ends}).to_string()
 }
 
 #[must_use]

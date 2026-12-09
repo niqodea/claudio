@@ -34,6 +34,8 @@
 //! `Run the tests next`.
 //! The message `Write prose and code` gets a heading, a paragraph, a list item and a quote, each
 //! long enough to wrap, then a code block with a long command, to see which lines wrap at spaces.
+//! `auth status --json` writes the sign-in's status, which ends at the time `FAKE_SIGN_IN_ENDS`
+//! names, like `2027-01-03T06:13:42Z`, or never when it is unset.
 //! The plan's usage limits show only with `CLAUDE_CONFIG_DIR` set, since the fake keeps its copy
 //! of them only in a config directory it is given.
 
@@ -79,6 +81,11 @@ const PROSE_AND_CODE: &str = "## A heading long enough to wrap on a narrow scree
 const ASK_REQUEST_ID: &str = "fake-ask";
 
 fn main() {
+    if env::args().skip(1).eq(contract::AUTH_STATUS) {
+        let ends = env::var("FAKE_SIGN_IN_ENDS").ok();
+        println!("{}", contract::sign_in_status(ends.as_deref()));
+        return;
+    }
     let mut fake = Fake {
         session: 1,
         has_started: false,

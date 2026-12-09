@@ -668,10 +668,19 @@ impl Output {
     }
 
     /// Warns, when the sign-in ends within 10 days of `now`, at the latest at `latest`, that it
-    /// ends and how to sign in again.
-    pub fn show_sign_in_end(&mut self, latest: SystemTime, now: SystemTime) {
-        if let Some(warning) = sign_in_end(latest, now) {
-            self.show_notice(Notice::new(NoticeMark::Warning, warning));
+    /// ends and how to sign in again, or shows why its end is unknown.
+    pub fn show_sign_in_end(
+        &mut self,
+        latest: Result<Option<SystemTime>, String>,
+        now: SystemTime,
+    ) {
+        match latest {
+            Ok(latest) => {
+                if let Some(warning) = latest.and_then(|latest| sign_in_end(latest, now)) {
+                    self.show_notice(Notice::new(NoticeMark::Warning, warning));
+                }
+            }
+            Err(error) => self.show_error(&error),
         }
     }
 

@@ -18,8 +18,10 @@ use std::io::{self, ErrorKind};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
+use std::time::SystemTime;
 
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// The version claudio runs and was checked against: each check of [`crate::contract`] passes
@@ -119,6 +121,40 @@ pub fn command(program: &Path) -> Command {
     keep_version(&mut command);
     send_session_state(&mut command);
     command
+}
+
+/// The latest time the sign-in of the account Claude Code uses ends for good, none for a
+/// credential with no such end, like an API key, or for no sign-in. `claude auth status` reads
+/// it from the stored login, without a call to the model, and so fast enough to wait for.
+pub fn sign_in_end(program: &Path) -> Result<Option<SystemTime>, String> {
+    let mut command = Command::new(program);
+    command.args(AUTH_STATUS);
+    keep_version(&mut command);
+    // It exits with 1 when no one is signed in, and still writes the status
+    let output = (command.stdin(Stdio::null()).stderr(Stdio::null()))
+        .output()
+        .map_err(|error| format!("cannot start {}: {error}", program.display()))?;
+    read_sign_in_end(&output.stdout)
+}
+
+/// The arguments that make Claude Code write its sign-in's status as JSON.
+pub const AUTH_STATUS: [&str; 3] = ["auth", "status", "--json"];
+
+/// The latest time the sign-in ends, from what `claude auth status --json` writes, `status`.
+///
+/// Undocumented: [`crate::contract::the_sign_in_status_tells_when_it_ends`]
+pub fn read_sign_in_end(status: &[u8]) -> Result<Option<SystemTime>, String> {
+    let unreadable = |error: String| format!("Unreadable sign-in status from Claude Code: {error}");
+    let status: Value =
+        serde_json::from_slice(status).map_err(|error| unreadable(error.to_string()))?;
+    match status.get("loginExpiresAt") {
+        Some(Value::Null) => Ok(None),
+        Some(Value::String(time)) => time
+            .parse::<jiff::Timestamp>()
+            .map(|time| Some(SystemTime::from(time)))
+            .map_err(|error| unreadable(error.to_string())),
+        _ => Err(unreadable("no loginExpiresAt".to_string())),
+    }
 }
 
 /// Makes Claude Code send its session state, which tells when Claude works.
@@ -254,6 +290,18 @@ fn remove_other_versions(versions: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use crate::contract;
+
+    #[test]
+    fn the_sign_in_end_is_read_from_its_status() {
+        let status = contract::sign_in_status(Some("2027-01-03T06:13:42.091Z"));
+        let ends = SystemTime::UNIX_EPOCH + std::time::Duration::from_millis(1_798_956_822_091);
+        assert_eq!(read_sign_in_end(status.as_bytes()), Ok(Some(ends)));
+        let status = contract::sign_in_status(None);
+        assert_eq!(read_sign_in_end(status.as_bytes()), Ok(None));
+        assert!(read_sign_in_end(b"{}").is_err());
+    }
 
     #[test]
     fn a_file_passes_only_its_own_sha256() {

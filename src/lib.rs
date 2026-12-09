@@ -433,7 +433,6 @@ impl Shared {
                 self.output.show_turn_end(&end);
                 forward(Input::TurnEnded);
             }
-            Event::SignInEnds(latest) => self.output.show_sign_in_end(latest, SystemTime::now()),
             Event::SettingsErrors(errors) => self.output.show_settings_errors(&errors),
             Event::PayingKey(key) => {
                 self.output.show_paying_key(&key);
@@ -571,6 +570,8 @@ fn run() -> Result<Exit, String> {
         .filter(|editor| !editor.is_empty())
         .unwrap_or_else(|| "vi".to_string());
     let mut claude = spawn_claude(&program, &start.options, prose_wrap)?;
+    // Read while the session starts, which takes longer
+    let sign_in_end = claude_code::sign_in_end(&program);
     let to_claude = claude.stdin.take().expect("stdin is piped");
     let from_claude = claude.stdout.take().expect("stdout is piped");
     let errors_from_claude = claude.stderr.take().expect("stderr is piped");
@@ -624,6 +625,7 @@ fn run() -> Result<Exit, String> {
     if config.prose_wrap == ProseWrap::AskSpaces && prose_wrap == Wrap::Edge {
         lock(&shared).output.show_no_wrap_at_spaces();
     }
+    (lock(&shared).output).show_sign_in_end(sign_in_end, SystemTime::now());
     let to_claude = ClaudeInput::new(to_claude);
     let input = InputLine::new(
         editor_command,

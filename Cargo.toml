@@ -34,27 +34,15 @@ toml = { version = "1.2.1", default-features = false, features = ["std", "parse"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 
+[dev-dependencies]
+# The terminal the tests run claudio in, Alacritty's engine, which needs nothing installed
+alacritty_terminal = "0.26"
+
 # The tests that run a program from outside the repository, one feature for each program, so
 # `cargo test` needs nothing installed
 [features]
 tmux = []
 vim = []
-
-[[test]]
-name = "queue"
-required-features = ["tmux"]
-
-[[test]]
-name = "resize"
-required-features = ["tmux"]
-
-[[test]]
-name = "termination"
-required-features = ["tmux"]
-
-[[test]]
-name = "typeahead"
-required-features = ["tmux"]
 
 [lints.clippy]
 pedantic = "warn"

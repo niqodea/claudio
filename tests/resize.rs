@@ -13,7 +13,10 @@
 //! - Scrollback-first growing: a screen that gains rows takes them from the scrollback's last
 //!   rows, at the top, while it holds rows, and adds the rest as empty rows at the bottom
 //!
-//! tmux 3.8, which these tests run in, has all five.
+//! tmux 3.8 has all five. Alacritty 0.26's engine lacks the first, and wraps the box's empty
+//! rows too, so the tests of these rules run only in terminals where backspace at a row's start
+//! goes up onto the row that wrapped into it, while the tests of what a user sees, no lost lines
+//! and no stray label rows, run in Alacritty too.
 //!
 //! # The screen
 //!
@@ -55,7 +58,7 @@
 //! way, and tells claudio of the resize only when the test says so. The same order then gives the
 //! same screen on every run.
 //!
-//! They run claudio with the fake Claude Code, on a tmux server of their own.
+//! They run claudio with the fake Claude Code, in each terminal of `common`.
 
 mod common;
 
@@ -66,7 +69,7 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::Duration;
 
-use common::{Tmux, quote};
+use common::{Key, Start, Terminal, quote};
 
 /// Whether `line` is the label row, which starts with the marks of whose turn it is and the
 /// context's level however narrow the screen, while its end gives way.
@@ -85,47 +88,51 @@ const LONG_LINE_END: &str = " and that is the end of the long line.";
 
 #[test]
 fn a_shrink_while_a_reply_is_on_its_way_loses_nothing_and_leaves_nothing() {
-    let session = Session::start(62, 34);
-    session.send_message("message 1");
-    session.wait_for_reply_to("message 1");
+    for start in common::terminals() {
+        let session = Session::start(start, 62, 34);
+        session.send_message("message 1");
+        session.wait_for_reply_to("message 1");
 
-    // The reply to message 2 is drawn for 34 rows, but reaches tmux once it has 14
-    session.relay("hold");
-    session.send_message("message 2");
-    session.tmux.wait_until("message 2 is on its way", || {
-        session.output().contains("message 2")
-    });
-    session
-        .tmux
-        .run(&["resize-window", "-t", "main", "-x", "62", "-y", "14"]);
-    session.relay("release");
-    session.relay("resize");
-    session.wait_for_reply_to("message 2");
+        // The reply to message 2 is drawn for 34 rows, but reaches the terminal once it has 14
+        session.relay("hold");
+        session.send_message("message 2");
+        session
+            .terminal
+            .wait_until("message 2 is on its way", &mut || {
+                session.output().contains("message 2")
+            });
+        session.terminal.resize(62, 14);
+        session.relay("release");
+        session.relay("resize");
+        session.wait_for_reply_to("message 2");
 
-    session.send_message("message 3");
-    session.wait_for_reply_to("message 3");
+        session.send_message("message 3");
+        session.wait_for_reply_to("message 3");
 
-    let history = session.tmux.history();
-    let shown: Vec<&str> = history
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("message ") || [FIRST_BLOCK, SECOND_BLOCK].contains(line))
-        .collect();
-    let expected: Vec<String> = (1..=3)
-        .flat_map(|n| {
-            [
-                format!("message {n}"),
-                FIRST_BLOCK.into(),
-                SECOND_BLOCK.into(),
-            ]
-        })
-        .collect();
-    assert_eq!(
-        shown, expected,
-        "the conversation lost or repeated lines:\n{history}"
-    );
-    let labels = history.lines().filter(|line| is_label_row(line)).count();
-    assert_eq!(labels, 1, "copies of the label row stayed:\n{history}");
+        let history = session.terminal.history();
+        let shown: Vec<&str> = history
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.starts_with("message ") || [FIRST_BLOCK, SECOND_BLOCK].contains(line)
+            })
+            .collect();
+        let expected: Vec<String> = (1..=3)
+            .flat_map(|n| {
+                [
+                    format!("message {n}"),
+                    FIRST_BLOCK.into(),
+                    SECOND_BLOCK.into(),
+                ]
+            })
+            .collect();
+        assert_eq!(
+            shown, expected,
+            "the conversation lost or repeated lines:\n{history}"
+        );
+        let labels = history.lines().filter(|line| is_label_row(line)).count();
+        assert_eq!(labels, 1, "copies of the label row stayed:\n{history}");
+    }
 }
 
 /// The line Claude is still writing stays among the live rows, so a shrink that makes them taller
@@ -135,54 +142,58 @@ fn a_shrink_while_a_reply_is_on_its_way_loses_nothing_and_leaves_nothing() {
 /// none, so the test changes when the limit lifts.
 #[test]
 fn a_shrink_below_the_unfinished_line_leaves_one_copy_of_its_start() {
-    let session = Session::start(62, 34);
-    session.send_message("message 1");
-    session.wait_for_reply_to("message 1");
+    for start in common::terminals() {
+        let session = Session::start(start, 62, 34);
+        session.send_message("message 1");
+        session.wait_for_reply_to("message 1");
 
-    // The line's 200 words take 17 rows: under 34, over 14
-    let start = (1..=200)
-        .map(|n| format!("w{n:03}"))
-        .collect::<Vec<_>>()
-        .join(" ");
-    session.send_message(LONG_LINE_MESSAGE);
-    session.tmux.wait_until("the line's start shows", || {
-        session.output().contains("w200") && session.tmux.screen().contains("w200")
-    });
-    session
-        .tmux
-        .run(&["resize-window", "-t", "main", "-x", "62", "-y", "14"]);
-    let before = session.output().len();
-    session.relay("resize");
-    // claudio draws right after it handles a resize, before it prints more of the reply, so once
-    // it writes, the line's end reaches it at 14 rows
-    session.tmux.wait_until("claudio draws for 14 rows", || {
-        session.output().len() > before
-    });
-    session.open_gate();
-    session.wait_for_reply_ending(LONG_LINE_MESSAGE, LONG_LINE_END);
+        // The line's 200 words take 17 rows: under 34, over 14
+        let start = (1..=200)
+            .map(|n| format!("w{n:03}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        session.send_message(LONG_LINE_MESSAGE);
+        session
+            .terminal
+            .wait_until("the line's start shows", &mut || {
+                session.output().contains("w200") && session.terminal.screen().contains("w200")
+            });
+        session.terminal.resize(62, 14);
+        let before = session.output().len();
+        session.relay("resize");
+        // claudio draws right after it handles a resize, before it prints more of the reply, so once
+        // it writes, the line's end reaches it at 14 rows
+        session
+            .terminal
+            .wait_until("claudio draws for 14 rows", &mut || {
+                session.output().len() > before
+            });
+        session.open_gate();
+        session.wait_for_reply_ending(LONG_LINE_MESSAGE, LONG_LINE_END);
 
-    session.send_message("message 2");
-    session.wait_for_reply_to("message 2");
+        session.send_message("message 2");
+        session.wait_for_reply_to("message 2");
 
-    let history = session.tmux.history();
-    let whole = format!("{start}{LONG_LINE_END}");
-    let lines: Vec<&str> = history.lines().map(str::trim).collect();
-    let wholes = lines.iter().filter(|line| **line == whole).count();
-    assert_eq!(wholes, 1, "the line is not there once, whole:\n{history}");
-    let copies = lines
-        .iter()
-        .filter(|line| line.starts_with("w001") && **line != whole)
-        .count();
-    assert_eq!(
-        copies, 1,
-        "the shrink did not leave one copy of the line's start:\n{history}"
-    );
-    for message in ["message 1", LONG_LINE_MESSAGE, "message 2"] {
-        let count = lines.iter().filter(|line| **line == message).count();
-        assert_eq!(count, 1, "{message} is not there once:\n{history}");
+        let history = session.terminal.history();
+        let whole = format!("{start}{LONG_LINE_END}");
+        let lines: Vec<&str> = history.lines().map(str::trim).collect();
+        let wholes = lines.iter().filter(|line| **line == whole).count();
+        assert_eq!(wholes, 1, "the line is not there once, whole:\n{history}");
+        let copies = lines
+            .iter()
+            .filter(|line| line.starts_with("w001") && **line != whole)
+            .count();
+        assert_eq!(
+            copies, 1,
+            "the shrink did not leave one copy of the line's start:\n{history}"
+        );
+        for message in ["message 1", LONG_LINE_MESSAGE, "message 2"] {
+            let count = lines.iter().filter(|line| **line == message).count();
+            assert_eq!(count, 1, "{message} is not there once:\n{history}");
+        }
+        let labels = lines.iter().filter(|line| is_label_row(line)).count();
+        assert_eq!(labels, 1, "copies of the label row stayed:\n{history}");
     }
-    let labels = lines.iter().filter(|line| is_label_row(line)).count();
-    assert_eq!(labels, 1, "copies of the label row stayed:\n{history}");
 }
 
 /// The rows of the input box, by default.
@@ -192,170 +203,190 @@ const BOX_ROWS: usize = 3;
 /// that takes them past the screen's top, which leaves one copy of the label row.
 #[test]
 fn each_narrower_screen_moves_the_live_rows_up_a_row_until_one_leaves_a_copy() {
-    let session = Session::start(62, 14);
-    session.fill_screen();
-    let above = session.rows_above_label();
-    for step in 1..=above {
-        session.resize(62 - step, 14);
+    for start in common::terminals_whose_backspace_climbs() {
+        let session = Session::start(start, 62, 14);
+        session.fill_screen();
+        let above = session.rows_above_label();
+        for step in 1..=above {
+            session.resize(62 - step, 14);
+            assert_eq!(
+                session.rows_above_label(),
+                above - step,
+                "after {step} narrower screens"
+            );
+            assert_eq!(session.label_copies(), 0, "after {step} narrower screens");
+        }
+        session.resize(61 - above, 14);
         assert_eq!(
-            session.rows_above_label(),
-            above - step,
-            "after {step} narrower screens"
+            session.label_copies(),
+            1,
+            "the screen that took the label row past the top"
         );
-        assert_eq!(session.label_copies(), 0, "after {step} narrower screens");
     }
-    session.resize(61 - above, 14);
-    assert_eq!(
-        session.label_copies(),
-        1,
-        "the screen that took the label row past the top"
-    );
 }
 
 /// One narrower screen moves the live rows up as many rows as the label row wraps onto, however
 /// narrower it is, so it leaves no copy while the conversation above has that many rows.
 #[test]
 fn one_narrower_screen_moves_the_live_rows_up_by_the_rows_the_label_row_wraps_onto() {
-    let session = Session::start(62, 14);
-    session.fill_screen();
-    let above = session.rows_above_label();
-    // 62 columns wrap onto 3 more rows at 20
-    session.resize(20, 14);
-    assert_eq!(session.rows_above_label(), above - 3);
-    assert_eq!(session.label_copies(), 0);
+    for start in common::terminals_whose_backspace_climbs() {
+        let session = Session::start(start, 62, 14);
+        session.fill_screen();
+        let above = session.rows_above_label();
+        // 62 columns wrap onto 3 more rows at 20
+        session.resize(20, 14);
+        assert_eq!(session.rows_above_label(), above - 3);
+        assert_eq!(session.label_copies(), 0);
+    }
 }
 
 /// Claude's next lines fill the empty rows that narrower screens left, so the live rows end at
 /// the screen's bottom again.
 #[test]
 fn claudes_next_lines_move_the_live_rows_back_down() {
-    let session = Session::start(62, 14);
-    session.fill_screen();
-    let above = session.rows_above_label();
-    for step in 1..=3 {
-        session.resize(62 - step, 14);
+    for start in common::terminals_whose_backspace_climbs() {
+        let session = Session::start(start, 62, 14);
+        session.fill_screen();
+        let above = session.rows_above_label();
+        for step in 1..=3 {
+            session.resize(62 - step, 14);
+        }
+        assert_eq!(session.rows_above_label(), above - 3);
+        session.send_message("message after");
+        session.wait_for_reply_to("message after");
+        assert_eq!(session.empty_rows_below(), 0);
+        assert_eq!(session.label_copies(), 0);
     }
-    assert_eq!(session.rows_above_label(), above - 3);
-    session.send_message("message after");
-    session.wait_for_reply_to("message after");
-    assert_eq!(session.empty_rows_below(), 0);
-    assert_eq!(session.label_copies(), 0);
 }
 
 /// A shorter screen gives up the empty rows below the live rows first, so the live rows keep
 /// their place.
 #[test]
 fn a_shorter_screen_gives_up_the_empty_rows_first() {
-    let session = Session::start(62, 14);
-    session.fill_screen();
-    let above = session.rows_above_label();
-    for step in 1..=3 {
-        session.resize(62 - step, 14);
+    for start in common::terminals_whose_backspace_climbs() {
+        let session = Session::start(start, 62, 14);
+        session.fill_screen();
+        let above = session.rows_above_label();
+        for step in 1..=3 {
+            session.resize(62 - step, 14);
+        }
+        let empty = session.empty_rows_below();
+        assert_eq!(empty, 3);
+        session.resize(59, 14 - empty);
+        assert_eq!(session.rows_above_label(), above - 3);
+        assert_eq!(session.empty_rows_below(), 0);
+        assert_eq!(session.label_copies(), 0);
     }
-    let empty = session.empty_rows_below();
-    assert_eq!(empty, 3);
-    session.resize(59, 14 - empty);
-    assert_eq!(session.rows_above_label(), above - 3);
-    assert_eq!(session.empty_rows_below(), 0);
-    assert_eq!(session.label_copies(), 0);
 }
 
 /// A wider screen leaves the live rows where they are, empty rows below them included, while the
 /// scrollback holds as many rows as join again.
 #[test]
 fn a_wider_screen_with_a_scrollback_leaves_the_live_rows_where_they_are() {
-    let session = Session::start(62, 14);
-    session.fill_screen();
-    for step in 1..=3 {
-        session.resize(62 - step, 14);
+    for start in common::terminals() {
+        let session = Session::start(start, 62, 14);
+        session.fill_screen();
+        for step in 1..=3 {
+            session.resize(62 - step, 14);
+        }
+        let (above, empty) = (session.rows_above_label(), session.empty_rows_below());
+        session.resize(70, 14);
+        assert_eq!(session.rows_above_label(), above);
+        assert_eq!(session.empty_rows_below(), empty);
     }
-    let (above, empty) = (session.rows_above_label(), session.empty_rows_below());
-    session.resize(70, 14);
-    assert_eq!(session.rows_above_label(), above);
-    assert_eq!(session.empty_rows_below(), empty);
 }
 
 /// A taller screen takes its rows from the scrollback, above the conversation, and keeps the
 /// empty rows below the live rows.
 #[test]
 fn a_taller_screen_takes_its_rows_from_the_scrollback() {
-    let session = Session::start(62, 14);
-    session.fill_screen();
-    for step in 1..=3 {
-        session.resize(62 - step, 14);
+    for start in common::terminals_whose_backspace_climbs() {
+        let session = Session::start(start, 62, 14);
+        session.fill_screen();
+        for step in 1..=3 {
+            session.resize(62 - step, 14);
+        }
+        let (above, empty) = (session.rows_above_label(), session.empty_rows_below());
+        session.resize(59, 17);
+        assert_eq!(session.rows_above_label(), above + 3);
+        assert_eq!(session.empty_rows_below(), empty);
     }
-    let (above, empty) = (session.rows_above_label(), session.empty_rows_below());
-    session.resize(59, 17);
-    assert_eq!(session.rows_above_label(), above + 3);
-    assert_eq!(session.empty_rows_below(), empty);
 }
 
 /// A wider screen with an empty scrollback moves the live rows up by the rows that join again,
 /// and leaves as many empty rows below them.
 #[test]
 fn a_wider_screen_with_an_empty_scrollback_moves_the_live_rows_up() {
-    let session = Session::start(30, 30);
-    session.send_message("message 1");
-    session.wait_for_reply_on_a_narrow_screen("message 1");
-    let (above, empty) = (session.rows_above_label(), session.empty_rows_below());
-    assert_eq!(session.scrollback_rows(), 0);
-    // At 30 columns, 2 of the reply's lines wrap onto a row more each
-    session.resize(62, 30);
-    assert_eq!(session.rows_above_label(), above - 2);
-    assert_eq!(session.empty_rows_below(), empty + 2);
+    for start in common::terminals_whose_backspace_climbs() {
+        let session = Session::start(start, 30, 30);
+        session.send_message("message 1");
+        session.wait_for_reply_on_a_narrow_screen("message 1");
+        let (above, empty) = (session.rows_above_label(), session.empty_rows_below());
+        assert_eq!(session.scrollback_rows(), 0);
+        // At 30 columns, 2 of the reply's lines wrap onto a row more each
+        session.resize(62, 30);
+        assert_eq!(session.rows_above_label(), above - 2);
+        assert_eq!(session.empty_rows_below(), empty + 2);
+    }
 }
 
 /// A taller screen takes as many rows as the scrollback holds from it, and adds the rest as empty
 /// rows below the live rows.
 #[test]
 fn a_taller_screen_adds_empty_rows_once_the_scrollback_runs_out() {
-    let session = Session::start(30, 30);
-    session.send_message("message 1");
-    session.wait_for_reply_on_a_narrow_screen("message 1");
-    let above = session.rows_above_label();
-    // The empty rows go first, then 2 rows of the conversation, into the scrollback
-    let shorter = 30 - session.empty_rows_below() - 2;
-    session.resize(30, shorter);
-    assert_eq!(session.scrollback_rows(), 2);
-    session.resize(30, shorter + 5);
-    assert_eq!(session.rows_above_label(), above);
-    assert_eq!(session.empty_rows_below(), 3);
-    assert_eq!(session.scrollback_rows(), 0);
+    for start in common::terminals() {
+        let session = Session::start(start, 30, 30);
+        session.send_message("message 1");
+        session.wait_for_reply_on_a_narrow_screen("message 1");
+        let above = session.rows_above_label();
+        // The empty rows go first, then 2 rows of the conversation, into the scrollback
+        let shorter = 30 - session.empty_rows_below() - 2;
+        session.resize(30, shorter);
+        assert_eq!(session.scrollback_rows(), 2);
+        session.resize(30, shorter + 5);
+        assert_eq!(session.rows_above_label(), above);
+        assert_eq!(session.empty_rows_below(), 3);
+        assert_eq!(session.scrollback_rows(), 0);
+    }
 }
 
 /// Two narrower screens that claudio hears of together act as one, from the size it last drew
 /// for: 62 columns wrap onto one more row at 60 as at 61, so the live rows move up a row.
 #[test]
 fn narrower_screens_heard_together_act_as_one() {
-    let session = Session::start(62, 14);
-    session.fill_screen();
-    let above = session.rows_above_label();
-    session.resize_terminal(61, 14);
-    session.resize_terminal(60, 14);
-    session.tell_size();
-    assert_eq!(session.rows_above_label(), above - 1);
+    for start in common::terminals_whose_backspace_climbs() {
+        let session = Session::start(start, 62, 14);
+        session.fill_screen();
+        let above = session.rows_above_label();
+        session.resize_terminal(61, 14);
+        session.resize_terminal(60, 14);
+        session.tell_size();
+        assert_eq!(session.rows_above_label(), above - 1);
+    }
 }
 
 /// A row of the box full of text fills its row as the label row does, so a narrower screen wraps
 /// both, and the live rows move up two rows.
 #[test]
 fn a_full_row_of_the_box_wraps_as_the_label_row_does() {
-    let session = Session::start(62, 14);
-    session.fill_screen();
-    let above = session.rows_above_label();
-    session.type_text(&"x".repeat(100));
-    session.resize(61, 14);
-    assert_eq!(session.rows_above_label(), above - 2);
+    for start in common::terminals_whose_backspace_climbs() {
+        let session = Session::start(start, 62, 14);
+        session.fill_screen();
+        let above = session.rows_above_label();
+        session.type_text(&"x".repeat(100));
+        session.resize(61, 14);
+        assert_eq!(session.rows_above_label(), above - 2);
+    }
 }
 
-/// claudio in a tmux session of its own, behind `pty-relay`.
+/// claudio in a terminal of its own, behind `pty-relay`.
 struct Session {
-    tmux: Tmux,
+    terminal: Box<dyn Terminal>,
     dir: tempfile::TempDir,
 }
 
 impl Session {
-    fn start(width: u16, height: u16) -> Self {
+    fn start(start: Start, width: u16, height: u16) -> Self {
         let dir = tempfile::tempdir().expect("a temporary directory");
         let commands = dir.path().join("commands");
         let gate = dir.path().join("gate");
@@ -373,16 +404,13 @@ impl Session {
             quote(&binary("claudio")),
         );
         let session = Session {
-            tmux: Tmux::start(width, height, &program),
+            terminal: start(width, height, &program),
             dir,
         };
         session
-            .tmux
-            .run(&["set-option", "-t", "main", "window-size", "manual"]);
-        session
-            .tmux
-            .wait_until("Claude Code tells the cache's state", || {
-                session.tmux.screen().contains(KNOWN_CACHE)
+            .terminal
+            .wait_until("Claude Code tells the cache's state", &mut || {
+                session.terminal.screen().contains(KNOWN_CACHE)
             });
         session
     }
@@ -411,20 +439,11 @@ impl Session {
         self.tell_size();
     }
 
-    /// Resizes the terminal, which claudio hears of only once told, and waits until the pane's
-    /// terminal has the size, since tmux gives it the size after the command returns, and
-    /// `pty-relay` passes on the size the terminal has when told.
+    /// Resizes the terminal, which claudio hears of only once told. `pty-relay` passes on the
+    /// size the terminal has when told.
     fn resize_terminal(&self, width: usize, height: usize) {
-        let (columns, rows) = (width.to_string(), height.to_string());
-        self.tmux
-            .run(&["resize-window", "-t", "main", "-x", &columns, "-y", &rows]);
-        let terminal = self
-            .tmux
-            .run(&["display-message", "-p", "-t", "main", "#{pane_tty}"]);
-        let pane_height = self.pane("pane_height");
-        self.tmux.wait_until("the terminal takes the new size", || {
-            terminal_size(terminal.trim()) == (width, pane_height)
-        });
+        let size = |value: usize| u16::try_from(value).expect("a terminal's size");
+        self.terminal.resize(size(width), size(height));
     }
 
     /// Tells claudio the terminal's size, and waits until claudio drew for it and the terminal
@@ -432,9 +451,10 @@ impl Session {
     fn tell_size(&self) {
         let before = self.output().len();
         self.relay("resize");
-        self.tmux.wait_until("claudio draws for the new size", || {
-            self.output().len() > before
-        });
+        self.terminal
+            .wait_until("claudio draws for the new size", &mut || {
+                self.output().len() > before
+            });
         self.wait_until_settled();
     }
 
@@ -457,20 +477,20 @@ impl Session {
 
     /// The empty rows below the input box, which takes the rows right under the label row.
     fn empty_rows_below(&self) -> usize {
-        self.pane("pane_height") - self.label_row() - 1 - BOX_ROWS
+        self.terminal.height() - self.label_row() - 1 - BOX_ROWS
     }
 
     /// The row of the screen, from 0, that the label row is on.
     fn label_row(&self) -> usize {
-        (self.tmux.screen().lines())
+        (self.terminal.screen().lines())
             .position(is_label_row)
             .expect("the label row is on screen")
     }
 
     /// The copies of the label row in the scrollback, above the screen.
     fn label_copies(&self) -> usize {
-        self.tmux
-            .run(&["capture-pane", "-p", "-S", "-", "-E", "-1", "-t", "main"])
+        self.terminal
+            .scrollback()
             .lines()
             .filter(|line| is_label_row(line))
             .count()
@@ -478,27 +498,19 @@ impl Session {
 
     /// The rows in the scrollback, above the screen.
     fn scrollback_rows(&self) -> usize {
-        self.pane("history_size")
+        self.terminal.scrollback_rows()
     }
 
     fn cursor_row(&self) -> usize {
-        self.pane("cursor_y")
-    }
-
-    fn pane(&self, variable: &str) -> usize {
-        let format = format!("#{{{variable}}}");
-        let value = self
-            .tmux
-            .run(&["display-message", "-p", "-t", "main", &format]);
-        value.trim().parse().expect("a number")
+        self.terminal.cursor_row()
     }
 
     /// Waits until the screen and the cursor stay the same over two looks, so the terminal has
     /// drawn all that claudio wrote.
     fn wait_until_settled(&self) {
-        let look = || (self.tmux.screen(), self.cursor_row());
+        let look = || (self.terminal.screen(), self.cursor_row());
         let mut last = look();
-        self.tmux.wait_until("the screen settles", || {
+        self.terminal.wait_until("the screen settles", &mut || {
             thread::sleep(Duration::from_millis(100));
             let now = look();
             let settled = now == last;
@@ -509,13 +521,13 @@ impl Session {
 
     /// Types `text` into the box, without sending it.
     fn type_text(&self, text: &str) {
-        self.tmux.run(&["send-keys", "-t", "main", "-l", text]);
+        self.terminal.type_text(text);
         self.wait_until_settled();
     }
 
     fn send_message(&self, text: &str) {
-        self.tmux.run(&["send-keys", "-t", "main", "-l", text]);
-        self.tmux.run(&["send-keys", "-t", "main", "Enter"]);
+        self.terminal.type_text(text);
+        self.terminal.press(Key::Enter);
     }
 
     fn wait_for_reply_to(&self, message: &str) {
@@ -525,8 +537,8 @@ impl Session {
     /// Waits as `wait_for_reply_to` does, on a screen too narrow for the label row to show `idle`:
     /// until claudio wrote the reply, and the screen settles.
     fn wait_for_reply_on_a_narrow_screen(&self, message: &str) {
-        self.tmux
-            .wait_until(&format!("the reply to {message}"), || {
+        self.terminal
+            .wait_until(&format!("the reply to {message}"), &mut || {
                 self.after_reply(message, SECOND_BLOCK).is_some()
             });
         self.wait_until_settled();
@@ -537,11 +549,11 @@ impl Session {
     /// shows, so a claudio that loses lines on screen fails the test's checks rather than this
     /// wait.
     fn wait_for_reply_ending(&self, message: &str, end: &str) {
-        self.tmux
-            .wait_until(&format!("the reply to {message}"), || {
+        self.terminal
+            .wait_until(&format!("the reply to {message}"), &mut || {
                 self.after_reply(message, end)
                     .is_some_and(|rest| rest.contains(IDLE))
-                    && self.tmux.screen().contains(IDLE)
+                    && self.terminal.screen().contains(IDLE)
             });
     }
 
@@ -560,27 +572,6 @@ impl Session {
             |bytes| String::from_utf8_lossy(&bytes).into_owned(),
         )
     }
-}
-
-/// The columns and rows of the terminal device at `path`.
-fn terminal_size(path: &str) -> (usize, usize) {
-    let terminal = fs::File::open(path).expect("the pane's terminal");
-    let mut size = libc::winsize {
-        ws_row: 0,
-        ws_col: 0,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
-    // SAFETY: the descriptor is open for the call, and `size` is a winsize it may write
-    let result = unsafe {
-        libc::ioctl(
-            std::os::fd::AsRawFd::as_raw_fd(&terminal),
-            libc::TIOCGWINSZ,
-            &raw mut size,
-        )
-    };
-    assert_eq!(result, 0, "cannot read the terminal's size");
-    (usize::from(size.ws_col), usize::from(size.ws_row))
 }
 
 fn make_pipe(path: &Path) {

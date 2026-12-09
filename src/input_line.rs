@@ -2554,7 +2554,10 @@ mod tests {
         let (rows, row, column) = command_rows("model sonnet", 5, columns(40), 3);
         assert_eq!(rows.len(), 1);
         let expected = Line::from([Span::new("command:", MARK), " model sonnet".into()]);
-        assert_eq!(rows[0].to_terminal(), expected.on(YOURS).to_terminal());
+        assert_eq!(
+            rows[0].to_terminal(),
+            expected.on(YOURS).to_terminal_on_one_row()
+        );
         assert_eq!((row, column), (0, 14));
     }
 

@@ -254,6 +254,23 @@ impl Row {
         format!("{wrap}{fill}{}{fill}{}", self.line, PLAIN.code())
     }
 
+    /// The row as the terminal shows it, for a line that fits on one row: its background fills
+    /// the row before the line only. After a line that reaches the row's last column, the cursor
+    /// stays on that column, so an erase there would take the line's last character with it, as
+    /// in xterm and Ghostty.
+    /// Ref: <https://ghostty.org/docs/vt/csi/el>
+    pub fn to_terminal_on_one_row(&self) -> String {
+        let Some(background) = self.background else {
+            return self.line.to_string();
+        };
+        format!(
+            "{}{FILL_ROW}{}{}",
+            background.code(),
+            self.line,
+            PLAIN.code()
+        )
+    }
+
     #[cfg(test)]
     pub fn wrap(&self) -> Wrap {
         self.wrap
@@ -506,6 +523,16 @@ mod tests {
         assert_eq!(
             line.to_terminal(),
             format!("{bar}{FILL_ROW}{bar}a\x1b[0m{bar}{FILL_ROW}\x1b[0m")
+        );
+    }
+
+    #[test]
+    fn a_line_on_one_row_fills_the_row_before_it_only() {
+        let line = Line::from("a").on(YOURS);
+        let bar = YOURS.code();
+        assert_eq!(
+            line.to_terminal_on_one_row(),
+            format!("{bar}{FILL_ROW}{bar}a\x1b[0m\x1b[0m")
         );
     }
 

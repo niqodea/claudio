@@ -76,7 +76,7 @@ impl ScreenRow {
     }
 
     pub fn to_terminal(&self) -> String {
-        self.0.to_terminal()
+        self.0.to_terminal_on_one_row()
     }
 }
 

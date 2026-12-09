@@ -8,7 +8,7 @@
 use std::fmt::{self, Display, Formatter};
 use std::mem;
 
-use unicode_width::UnicodeWidthStr;
+use unicode_width::{UnicodeWidthChar, UnicodeWidthStr};
 
 use crate::style::{PLAIN, Style};
 
@@ -39,10 +39,48 @@ pub enum Wrap {
     Spaces,
 }
 
+/// The columns between tab stops, as bat and delta set them for code by default. claudio shows a
+/// tab as the spaces up to the next stop, as ncurses and less do, since a tab written as it is
+/// moves to the terminal's own stops, which claudio cannot count its columns by.
+/// Ref: <https://github.com/sharkdp/bat#tabs>, `--tabs`, 4 by default
+/// Ref: <https://pubs.opengroup.org/onlinepubs/9799919799/utilities/expand.html>
+pub const TAB_STOP: usize = 4;
+
+/// The spaces a tab at `column` shows as, up to the next tab stop.
+pub fn tab_width(column: usize) -> usize {
+    TAB_STOP - column % TAB_STOP
+}
+
+/// `text` with each tab shown as the spaces up to the next tab stop, counted from the text's
+/// start and from each line break.
+pub fn expand_tabs(text: &str) -> String {
+    let mut expanded = String::with_capacity(text.len());
+    let mut column = 0;
+    for character in text.chars() {
+        match character {
+            '\t' => {
+                let width = tab_width(column);
+                expanded.extend(std::iter::repeat_n(' ', width));
+                column += width;
+            }
+            '\n' => {
+                expanded.push(character);
+                column = 0;
+            }
+            _ => {
+                expanded.push(character);
+                column += character.width().unwrap_or(0);
+            }
+        }
+    }
+    expanded
+}
+
 /// A piece of text in one style. The text holds no control character, like a line break or an
 /// escape, so each character takes the columns its width says: claudio splits lines at their
-/// breaks, shows a tab as a space, and takes the escapes out of what Claude Code sends. A control
-/// character that gets here anyway moves the cursor or changes colors where it shows.
+/// breaks, shows a tab as spaces, here, with its stops counted from the span's start, and takes
+/// the escapes out of what Claude Code sends. A control character that gets here anyway moves
+/// the cursor or changes colors where it shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Span {
     text: String,
@@ -51,8 +89,13 @@ pub struct Span {
 
 impl Span {
     pub fn new(text: impl Into<String>, style: Style) -> Self {
+        let text = text.into();
         Span {
-            text: text.into(),
+            text: if text.contains('\t') {
+                expand_tabs(&text)
+            } else {
+                text
+            },
             style,
         }
     }
@@ -386,6 +429,17 @@ impl Line {
 mod tests {
     use super::*;
     use crate::style::{STRONG, SUBDUED, YOURS};
+
+    #[test]
+    fn a_tab_shows_as_the_spaces_to_its_next_stop() {
+        assert_eq!(expand_tabs("\tx"), "    x");
+        assert_eq!(expand_tabs("ab\tc"), "ab  c");
+        assert_eq!(expand_tabs("abcd\te"), "abcd    e");
+        assert_eq!(expand_tabs("a\n\tb"), "a\n    b");
+        // A wide character takes 2 columns towards the stop
+        assert_eq!(expand_tabs("日\tx"), "日  x");
+        assert_eq!(Span::new("\tx", STRONG), Span::new("    x", STRONG));
+    }
 
     #[test]
     fn spans_of_one_style_join_and_empty_ones_go() {

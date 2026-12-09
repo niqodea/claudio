@@ -5,7 +5,7 @@
 use unicode_width::UnicodeWidthChar;
 
 use crate::style::{PLAIN, SUBDUED_ON_BAR};
-use crate::text::{Line, Span};
+use crate::text::{Line, Span, tab_width};
 
 #[derive(Default)]
 pub struct Row {
@@ -24,7 +24,8 @@ pub struct Wrapped {
 /// Wraps `text` and `suggested` after it at `width` columns, with the characters from
 /// `selection.0` to before `selection.1` reversed, and those of `suggested` grey. A character too
 /// wide for the rest of a row starts the next row. The cursor at the end of a full row starts a
-/// row of its own, so it stays in the box. A tab shows as one space.
+/// row of its own, so it stays in the box. A tab shows as the spaces up to the next tab stop, or to
+/// the row's end.
 pub fn wrap(
     text: &str,
     suggested: &str,
@@ -46,8 +47,16 @@ pub fn wrap(
             column = 0;
             continue;
         }
-        let shown = if character == '\t' { ' ' } else { character };
-        let character_width = shown.width().unwrap_or(0);
+        if character == '\t' && column >= width {
+            rows.push(Row::default());
+            column = 0;
+        }
+        let (shown, character_width) = if character == '\t' {
+            let spaces = tab_width(column).min(width - column);
+            (" ".repeat(spaces), spaces)
+        } else {
+            (character.to_string(), character.width().unwrap_or(0))
+        };
         if column + character_width > width && column > 0 {
             rows.push(Row::default());
             column = 0;
@@ -83,6 +92,15 @@ pub fn wrap(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_takes_the_columns_to_its_next_stop_or_to_the_rows_end() {
+        let wrapped = wrap("a\tb", "", 2, None, 10);
+        assert_eq!(texts(&wrapped), ["a   b"]);
+        assert_eq!(wrapped.cursor_column, 4);
+        assert_eq!(texts(&wrap("abc\td", "", 0, None, 4)), ["abc ", "d"]);
+        assert_eq!(texts(&wrap("abcde\tf", "", 0, None, 5)), ["abcde", "    f"]);
+    }
 
     fn texts(wrapped: &Wrapped) -> Vec<String> {
         wrapped.rows.iter().map(|row| row.text.text()).collect()

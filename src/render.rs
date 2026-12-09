@@ -223,7 +223,7 @@ impl Output {
             self.write_full_view_line(&line);
         }
         for line in end.summary.lines() {
-            self.write_full_view_line(&Line::from(format!("  {line}")));
+            self.write_full_view_line(&Line::from(["  ".into(), Span::from(line)]));
         }
     }
 
@@ -302,7 +302,7 @@ impl Output {
         let skipped = format!("Claude Code's {name} {part}s are not shown");
         let show = Hint::new(SessionKey::ShowFullView.key(), "shows the first");
         self.show_notice(Notice::new(NoticeMark::Warning, with_hint(&skipped, &show)));
-        self.write_full_view_line(&Line::from(format!("  {line}")));
+        self.write_full_view_line(&Line::from(["  ".into(), Span::from(line)]));
     }
 
     /// Shows the user's answer to what a tool asks, after the question.
@@ -529,7 +529,7 @@ impl Output {
         if result.is_subagent() {
             self.write_full_view_line(&line);
             for line in text.lines().skip(1) {
-                self.write_full_view_line(&Line::from(format!("  {line}")));
+                self.write_full_view_line(&Line::from(["  ".into(), Span::from(line)]));
             }
             return;
         }
@@ -548,7 +548,7 @@ impl Output {
                 let running = part(&call.subject(), "running in background");
                 self.push_detail(CallMark::Running.line(Span::new(running, SUBDUED)));
                 for line in text.lines() {
-                    self.write_full_view_line(&Line::from(format!("  {line}")));
+                    self.write_full_view_line(&Line::from(["  ".into(), Span::from(line)]));
                 }
                 if let Some(end) = end {
                     self.push_task_end(work, &call, &end);
@@ -572,7 +572,7 @@ impl Output {
             Resulted::Done(_) => {
                 self.push_noisy(&line, None);
                 for line in text.lines().skip(1) {
-                    self.write_full_view_line(&Line::from(format!("  {line}")));
+                    self.write_full_view_line(&Line::from(["  ".into(), Span::from(line)]));
                 }
             }
         }
@@ -1390,6 +1390,15 @@ mod tests {
                 Line::styled([("  ", PLAIN), ("timeout:", SUBDUED), (" 5", PLAIN)]).to_string(),
             ]
         );
+    }
+
+    #[test]
+    fn a_tab_in_a_result_stops_by_the_results_columns_not_by_its_indent() {
+        let lines = full_view_after(|output| {
+            output.show_tool_use(&read_call("1", "a.go"));
+            output.show_tool_result(&result("1", "func f() {\n\treturn\n}"));
+        });
+        assert_eq!(lines[5], "      return");
     }
 
     #[test]

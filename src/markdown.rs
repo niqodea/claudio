@@ -14,11 +14,13 @@
 //!   colors a line at a time, and a table's row, which waits for the table's end too, since the
 //!   widest cell sets each column's width.
 
+use unicode_width::UnicodeWidthChar;
+
 use crate::code;
 use crate::table::Table;
 
 use crate::style::{CODE, PLAIN, STRONG, SUBDUED, Style};
-use crate::text::{Line, Span, Text, Wrap};
+use crate::text::{Line, Span, Text, Wrap, tab_width};
 
 // Opens a code block, and closes it
 const FENCE: &str = "```";
@@ -47,6 +49,8 @@ pub struct Highlighter {
     /// Ref: <https://github.com/sindresorhus/github-markdown-css/blob/main/github-markdown.css>
     prose_wrap: Wrap,
     line: Open,
+    /// The column the Markdown got to in its line, which tells how wide a tab there is.
+    column: usize,
 }
 
 /// A code block, colored in its language when a grammar knows the language.
@@ -94,14 +98,30 @@ impl Highlighter {
             max_table_columns,
             prose_wrap,
             line: Open::Start(String::new()),
+            column: 0,
         }
     }
 
-    /// Takes the next piece of the Markdown and returns the colored text it settles.
+    /// Takes the next piece of the Markdown and returns the colored text it settles. A tab
+    /// becomes its spaces here, with its stops counted from the line's start, before coloring
+    /// splits the line into spans, and as CommonMark reads a tab, to the next stop of 4.
+    /// Ref: <https://spec.commonmark.org/0.31.2/#tabs>
     pub fn push(&mut self, text: &str) -> Text {
         let mut colored = Text::default();
         for character in text.chars() {
-            self.push_character(character, &mut colored);
+            if character == '\t' {
+                let width = tab_width(self.column);
+                for _ in 0..width {
+                    self.push_character(' ', &mut colored);
+                }
+                self.column += width;
+            } else {
+                self.push_character(character, &mut colored);
+                self.column = match character {
+                    '\n' => 0,
+                    _ => self.column + character.width().unwrap_or(0),
+                };
+            }
         }
         colored
     }
@@ -416,6 +436,18 @@ mod tests {
 
     /// The default of the setting, which the table's own tests try both sides of.
     const MAX_TABLE_COLUMNS: usize = 88;
+
+    #[test]
+    fn a_tab_in_code_stops_by_the_lines_columns_not_by_its_colors() {
+        let lines = color(&["```go", "\tx := 1\t// one", "```"]);
+        assert_eq!(lines[1].text(), "    x := 1  // one");
+        // The tab comes whole in a piece of its own, after the line's start in another
+        let pieces = color_in_pieces(&["```\nab".to_string(), "\tc\n```".to_string()]);
+        let rows: Vec<String> = (pieces.into_rows().into_iter())
+            .map(|row| row.into_line().text())
+            .collect();
+        assert_eq!(rows[1], "ab  c");
+    }
 
     fn color(lines: &[&str]) -> Vec<Line> {
         (color_in_pieces(&[lines.join("\n")]).into_rows().into_iter())

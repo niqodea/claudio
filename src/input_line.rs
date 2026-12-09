@@ -51,7 +51,7 @@ use crate::style::{
     SUBDUED_ON_BAR, Style, YOURS,
 };
 use crate::terminal::{Events, QuietTerminal, Settings, run_in_terminal};
-use crate::text::{Line, Span, Text};
+use crate::text::{Line, Span, Text, expand_tabs};
 use crate::vi::{Editor, Mode};
 use crate::wording::{EMPTY, GROUP, Hint, PART, claude_marks, parts, user_marks, with_hint};
 use crate::work::{Kind, Work};
@@ -2269,7 +2269,7 @@ fn word_rows(text: &str, width: usize) -> Vec<String> {
     let width = width.max(1);
     let mut rows = Vec::new();
     for line in text.split('\n') {
-        let line = line.replace('\t', " ");
+        let line = expand_tabs(line);
         // Each word with the spaces before it
         let mut words: Vec<&str> = Vec::new();
         let mut start = 0;

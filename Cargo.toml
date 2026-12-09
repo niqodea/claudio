@@ -46,6 +46,7 @@ alacritty_terminal = "0.26"
 # The tests that run a program from outside the repository, or a terminal's engine, one feature
 # for each, so `cargo test` needs nothing installed
 [features]
+kitty = []
 tmux = []
 vim = []
 wezterm = ["dep:wezterm-term"]

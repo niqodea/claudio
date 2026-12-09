@@ -52,12 +52,13 @@ Most need nothing, and give the same result everywhere:
 | in a terminal | the other files of `tests` | Alacritty's engine, which Cargo builds | `cargo test` |
 | in tmux too | the same files | tmux 3.8 or later | `cargo test --features tmux` |
 | in WezTerm too | the same files | WezTerm's engine, in the Tattoy project's copy, which Cargo builds | `cargo test --features wezterm` |
+| in kitty too | the same files | kitty 0.24.0, whose engine runs in kitty's own Python | `cargo test --features kitty` |
 | against Vim | the comparison of the vi keys in `src/vi.rs` | Vim 9.1.1780 or later | `cargo test --features vim` |
 | contract | `src/contract.rs` | the Claude Code that claudio runs | `claudio claude check` |
 
 A test goes in the first kind of the table that can fail on what it checks, as the book advises the smallest test that will do.
 A test in a terminal checks only what a terminal alone shows, like a resize, keys typed before claudio starts, or a signal.
-It runs in Alacritty's engine, `alacritty_terminal`, which the test feeds what claudio writes, with no window, as [Microsoft's tui-test](https://github.com/microsoft/tui-test) runs apps by default, and in tmux and WezTerm's engine too with their features, since terminals differ in how they rewrap the screen as it resizes.
+It runs in Alacritty's engine, `alacritty_terminal`, which the test feeds what claudio writes, with no window, as [Microsoft's tui-test](https://github.com/microsoft/tui-test) runs apps by default, and in tmux, WezTerm's engine and kitty's too with their features, since terminals differ in how they rewrap the screen as it resizes.
 A bug that only a larger kind seems able to catch is a sign that the fix is not yet where the cause is: logic that a key reaches belongs in a unit test of the code that holds the state.
 
 `./install-test-deps` installs tmux and Vim into `test-deps`, which git ignores.

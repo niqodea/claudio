@@ -1,6 +1,6 @@
 //! A terminal for a test to run claudio in, which the test drives and reads: Alacritty's engine by
-//! default, and tmux too with the `tmux` feature. Each test runs in every terminal of the build, so
-//! a terminal that breaks claudio fails the test.
+//! default, and WezTerm's engine, kitty's and tmux too with their features. Each test runs in every
+//! terminal of the build, so a terminal that breaks claudio fails the test.
 //!
 //! Alacritty's engine is `alacritty_terminal`. It rewraps the screen as a window resizes, as a
 //! terminal does, and needs nothing installed, so `cargo test` runs it. The test reads its grid
@@ -10,6 +10,8 @@
 
 mod alacritty;
 mod emulated;
+#[cfg(feature = "kitty")]
+mod kitty;
 #[cfg(feature = "tmux")]
 mod tmux;
 #[cfg(feature = "wezterm")]
@@ -104,6 +106,11 @@ pub fn terminals() -> Vec<Start> {
         |width, height, program| {
             let wezterm = wezterm::WezTerm::engine;
             Box::new(Emulated::start("WezTerm", wezterm, width, height, program))
+        },
+        #[cfg(feature = "kitty")]
+        |width, height, program| {
+            let kitty = kitty::Kitty::engine;
+            Box::new(Emulated::start("kitty", kitty, width, height, program))
         },
         #[cfg(feature = "tmux")]
         |width, height, program| Box::new(tmux::Tmux::start(width, height, program)),

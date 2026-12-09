@@ -25,7 +25,8 @@ read_version() {
     fi
     echo "$version"
 }
-tmux_version="$(read_version TMUX_VERSION tests/common/mod.rs)"
+tmux_version="$(read_version TMUX_VERSION tests/common/tmux.rs)"
+kitty_version="$(read_version KITTY_VERSION tests/common/kitty.rs)"
 # Vim publishes binaries only for Linux on x86_64, so it is built from its tag, as Rust's own
 # build downloads LLVM where Rust's CI built it, and otherwise builds it from source
 # Ref: https://github.com/rust-lang/rust/blob/master/bootstrap.example.toml, llvm.download-ci-llvm
@@ -33,27 +34,36 @@ vim_version="$(read_version VIM_PATCH src/word_class.rs)"
 # The commit of the tag, since a tag can be moved to another commit
 vim_commit='9fa8a114b250cc0eeab2bc93eac66eaa08ae2187'
 
-# The platform's name in tmux's builds, with the sha256 of its archive, from the release, for
-# the platforms claudio runs on, and an error on any other, as Kubernetes installs etcd only on
-# Linux and macOS
+# The platform's name in tmux's builds, and the archives of tmux and kitty, with their sha256,
+# from their releases, for the platforms claudio runs on, and an error on any other, as
+# Kubernetes installs etcd only on Linux and macOS
 # Ref: https://github.com/tmux/tmux-builds/releases/tag/v3.8
+# Ref: https://github.com/kovidgoyal/kitty/releases/tag/v0.24.0
 # Ref: https://github.com/kubernetes/kubernetes/blob/master/hack/lib/etcd.sh, kube::etcd::install
 case "$(uname -s)-$(uname -m)" in
     Linux-x86_64)
         platform='linux-x86_64'
         tmux_sha256='147849ff18b62a8aa3d5d8f75dd07c3f9fdfad529f932236afdec838fc1d15e1'
+        kitty_archive="kitty-$kitty_version-x86_64.txz"
+        kitty_sha256='b28a9dee2944fbbab4e1415d3f1a63b02341cdc5bd83aae12eeff2577593d399'
         ;;
     Linux-aarch64)
         platform='linux-arm64'
         tmux_sha256='f399311b1159705e69839eaf4f6f68c8b8540dc3a8538b87c30dedb9c3c7fc23'
+        kitty_archive="kitty-$kitty_version-arm64.txz"
+        kitty_sha256='56d38f406a7144cf1b1982d7b1726fd7f059d75f920c488efc1e7b920571a1bb'
         ;;
     Darwin-x86_64)
         platform='macos-x86_64'
         tmux_sha256='e7b92e51d9e9610ce80d1c477da1e6ff6a6398ea6b6b4d4ff7b19cf60f594555'
+        kitty_archive="kitty-$kitty_version.dmg"
+        kitty_sha256='05f53d06ef01cb9c6e88dab47070c450895751dca7a5fdcc599ffd33ac87b56c'
         ;;
     Darwin-arm64)
         platform='macos-arm64'
         tmux_sha256='ec926bbf28ddf55d0dc7c9791d43e03e251ddab392d763f7fbb38d4b8408d051'
+        kitty_archive="kitty-$kitty_version.dmg"
+        kitty_sha256='05f53d06ef01cb9c6e88dab47070c450895751dca7a5fdcc599ffd33ac87b56c'
         ;;
     *)
         >&2 echo "Error: the tests' programs have no install for $(uname -s) on $(uname -m)"
@@ -92,6 +102,34 @@ if [ ! -d "$tmux_path" ]; then
 fi
 ln -sfn "../tmux-$tmux_version/tmux" "$deps_path/bin/tmux"
 
+kitty_path="$deps_path/kitty-$kitty_version"
+if [ ! -d "$kitty_path" ]; then
+    archive_path="$work_path/$kitty_archive"
+    curl --fail --location --progress-bar --output "$archive_path" \
+        "https://github.com/kovidgoyal/kitty/releases/download/v$kitty_version/$kitty_archive"
+    actual="$(sha256 "$archive_path")"
+    if [ "$actual" != "$kitty_sha256" ]; then
+        >&2 echo "Error: the kitty $kitty_version archive has sha256 $actual, not the pinned $kitty_sha256: a new version needs the sha256s of its release"
+        exit 1
+    fi
+    mkdir "$work_path/kitty"
+    case "$kitty_archive" in
+        # macOS's build is an app in a disk image
+        *.dmg)
+            hdiutil attach -quiet -nobrowse -readonly -mountpoint "$work_path/image" "$archive_path"
+            cp -R "$work_path/image/kitty.app" "$work_path/kitty"
+            hdiutil detach -quiet "$work_path/image"
+            ;;
+        *) tar -xJf "$archive_path" -C "$work_path/kitty" ;;
+    esac
+    mv "$work_path/kitty" "$kitty_path"
+fi
+if [ -d "$kitty_path/kitty.app" ]; then
+    ln -sfn "../kitty-$kitty_version/kitty.app/Contents/MacOS/kitty" "$deps_path/bin/kitty"
+else
+    ln -sfn "../kitty-$kitty_version/bin/kitty" "$deps_path/bin/kitty"
+fi
+
 vim_path="$deps_path/vim-$vim_version"
 if [ ! -d "$vim_path" ]; then
     source_path="$work_path/vim"
@@ -126,7 +164,8 @@ rm -rf "$work_path"
 # The versions installed before, which no link reaches anymore
 find "$deps_path" -mindepth 1 -maxdepth 1 \
     \( -name 'tmux-*' ! -name "tmux-$tmux_version" \) -o \( -name 'vim-*' ! -name "vim-$vim_version" \) \
+    -o \( -name 'kitty-*' ! -name "kitty-$kitty_version" \) \
     -exec rm -rf {} +
 
-echo "Installed tmux $tmux_version and Vim $vim_version in $deps_path/bin. Run the tests with:"
+echo "Installed tmux $tmux_version, Vim $vim_version and kitty $kitty_version in $deps_path/bin. Run the tests with:"
 echo "PATH=\"$deps_path/bin:\$PATH\" cargo test --all-features"

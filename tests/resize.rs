@@ -14,9 +14,9 @@
 //!   rows, at the top, while it holds rows, and adds the rest as empty rows at the bottom
 //!
 //! tmux 3.8 has all five. Alacritty 0.26's engine lacks the first, and wraps the box's empty
-//! rows too, so the tests of these rules run only in terminals where backspace at a row's start
-//! goes up onto the row that wrapped into it, while the tests of what a user sees, no lost lines
-//! and no stray label rows, run in Alacritty too.
+//! rows too, and kitty 0.24's engine lacks the last, so the tests of these rules run only in
+//! terminals where backspace at a row's start goes up onto the row that wrapped into it, while
+//! the tests of what a user sees, no lost lines and no stray label rows, run in every terminal.
 //!
 //! # The screen
 //!
@@ -211,6 +211,40 @@ fn each_frame_marks_the_label_row_as_a_prompt_and_the_box_as_its_input() {
     }
 }
 
+/// claudio warns as it starts that a resize can leave copies of the label row exactly in the
+/// terminals where it does: a narrower screen wraps the label row onto two rows, and a terminal
+/// leaves no copy only when claudio's climb back is exact, as in tmux, or when it keeps the marked
+/// prompt's rows in place, as kitty does. The screen narrows to 50 columns, which cut into the
+/// label row's text: some terminals, like WezTerm, drop the blank cells at a row's end as they
+/// wrap it, so a screen that cuts only those blanks wraps nothing.
+#[test]
+fn a_narrower_screen_leaves_a_copy_of_the_label_row_exactly_where_claudio_warns_of_it() {
+    for start in common::terminals() {
+        let session = Session::start(start, 62, 14);
+        let warned = session.terminal.history().contains(STRAY_WARNING);
+        session.fill_screen();
+        // A draft keeps the cursor off the box's first column: WezTerm moves a cursor in that
+        // column up a row on a narrower screen, as if its row continued the one above
+        // Ref: https://github.com/wezterm/wezterm/blob/main/term/src/screen.rs, `rewrap_lines`
+        session.type_text("draft");
+        session.wait_until_settled();
+        session.resize(50, 14);
+        // Count rows, not lines: a copy of the label row may wrap into the next row, and the two
+        // would read as one line
+        let rows = session.terminal.scrollback() + &session.terminal.screen();
+        let labels = rows.lines().filter(|line| is_label_row(line)).count();
+        assert_eq!(
+            labels > 1,
+            warned,
+            "in {}, claudio warned of copies: {warned}, and the label row shows {labels} times:\n{rows}",
+            session.terminal.name()
+        );
+    }
+}
+
+/// The start of claudio's warning that a resize can leave copies of the label row.
+const STRAY_WARNING: &str = "a resize can leave copies of the label row";
+
 /// The rows of the input box, by default.
 const BOX_ROWS: usize = 3;
 
@@ -298,7 +332,7 @@ fn a_shorter_screen_gives_up_the_empty_rows_first() {
 /// scrollback holds as many rows as join again.
 #[test]
 fn a_wider_screen_with_a_scrollback_leaves_the_live_rows_where_they_are() {
-    for start in common::terminals() {
+    for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 62, 14);
         session.fill_screen();
         for step in 1..=3 {
@@ -349,7 +383,7 @@ fn a_wider_screen_with_an_empty_scrollback_moves_the_live_rows_up() {
 /// rows below the live rows.
 #[test]
 fn a_taller_screen_adds_empty_rows_once_the_scrollback_runs_out() {
-    for start in common::terminals() {
+    for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 30, 30);
         session.send_message("message 1");
         session.wait_for_reply_on_a_narrow_screen("message 1");

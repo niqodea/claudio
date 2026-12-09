@@ -433,6 +433,7 @@ impl Shared {
                 self.output.show_turn_end(&end);
                 forward(Input::TurnEnded);
             }
+            Event::SignInEnds(latest) => self.output.show_sign_in_end(latest, SystemTime::now()),
             Event::SettingsErrors(errors) => self.output.show_settings_errors(&errors),
             Event::PayingKey(key) => {
                 self.output.show_paying_key(&key);

@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use std::fs::File;
 use std::io::Write;
 use std::num::NonZeroUsize;
+use std::time::{Duration, SystemTime};
 
 use serde_json::{Map, Value};
 
@@ -27,8 +28,8 @@ use crate::work::{Call, End, Resulted, Work};
 use crate::style::{DONE_OR_ADDED, FAILED_OR_REMOVED, STRONG, SUBDUED, Style, YOURS};
 use crate::text::{Line, Row, Span, Text, Wrap};
 use crate::wording::{
-    CallMark, Hint, Notice, NoticeMark, SessionEnd, answer_label, part, parts, reply_mark,
-    session_end, summarized_reply_mark, user_line, user_marks, with_hint,
+    CallMark, Hint, Notice, NoticeMark, PART, SessionEnd, answer_label, command_hint, part, parts,
+    reply_mark, session_end, summarized_reply_mark, user_line, user_marks, with_hint,
 };
 
 /// The tools whose input carries a `description` of the call in Claude's words, which sums it up
@@ -666,6 +667,14 @@ impl Output {
         self.show_notice(Notice::new(NoticeMark::Warning, warning));
     }
 
+    /// Warns, when the sign-in ends within 10 days of `now`, at the latest at `latest`, that it
+    /// ends and how to sign in again.
+    pub fn show_sign_in_end(&mut self, latest: SystemTime, now: SystemTime) {
+        if let Some(warning) = sign_in_end(latest, now) {
+            self.show_notice(Notice::new(NoticeMark::Warning, warning));
+        }
+    }
+
     /// Shows that the hook `hook` failed with `exit_code`, or was cancelled, when
     /// `is_cancelled`, then its error output, under it.
     pub fn show_hook_failure(
@@ -974,6 +983,41 @@ fn summarize(tool: &str, input: &Map<String, Value>) -> Summary {
 
 fn read_field<'a>(input: &'a Map<String, Value>, field: &str) -> &'a str {
     input.get(field).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// How long before the sign-in ends a warning shows, and how much earlier than its latest end it
+/// can end, as Claude Code warns in a terminal.
+const SIGN_IN_WARNING: Duration = Duration::from_hours(10 * 24);
+const SIGN_IN_EARLIER: Duration = Duration::from_hours(3 * 24);
+
+/// The warning that the sign-in ends, at the latest at `latest`, none when that is over 10 days
+/// from `now`. The days are in UTC, as Claude Code gives them.
+fn sign_in_end(latest: SystemTime, now: SystemTime) -> Option<Line> {
+    if latest > now + SIGN_IN_WARNING {
+        return None;
+    }
+    let earliest = latest - SIGN_IN_EARLIER;
+    let day = |time: SystemTime| {
+        jiff::Timestamp::try_from(time).map_or_else(
+            |_| "an unknown day".to_string(),
+            |time| time.strftime("%Y-%m-%d").to_string(),
+        )
+    };
+    let text = if latest <= now {
+        format!("the sign-in may have ended by {}", day(latest))
+    } else if earliest <= now {
+        format!("the sign-in can end any day until {}", day(latest))
+    } else {
+        format!(
+            "the sign-in ends between {} and {}",
+            day(earliest),
+            day(latest)
+        )
+    };
+    Some(
+        Line::from(format!("{text}{PART}"))
+            .with_line(command_hint("sign in again", "claude auth login")),
+    )
 }
 
 #[cfg(test)]
@@ -1982,5 +2026,30 @@ mod tests {
             .iter()
             .filter(|line| line.text().contains("api_retry"));
         assert_eq!(warnings.count(), 1);
+    }
+
+    #[test]
+    fn the_sign_in_warns_only_in_its_last_10_days_and_says_how_far_in_it_is() {
+        let day = Duration::from_hours(24);
+        let latest = SystemTime::UNIX_EPOCH + 20_000 * day;
+        let warning = |left: Duration| sign_in_end(latest, latest - left).map(|line| line.text());
+        assert_eq!(warning(11 * day), None);
+        let hint = " · sign in again with claude auth login";
+        assert_eq!(
+            warning(9 * day),
+            Some(format!(
+                "the sign-in ends between 2024-10-01 and 2024-10-04{hint}"
+            ))
+        );
+        assert_eq!(
+            warning(2 * day),
+            Some(format!(
+                "the sign-in can end any day until 2024-10-04{hint}"
+            ))
+        );
+        assert_eq!(
+            sign_in_end(latest, latest + day).map(|line| line.text()),
+            Some(format!("the sign-in may have ended by 2024-10-04{hint}"))
+        );
     }
 }

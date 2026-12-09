@@ -114,6 +114,9 @@ pub enum Event {
     MessageDropped(String),
     /// The end of a turn.
     TurnEnd(TurnEnd),
+    /// The latest time the account's sign-in ends for good, told once a session, with its first
+    /// result. It can end up to 3 days earlier, as `credential_expires_at` in `sdk.d.ts` says.
+    SignInEnds(SystemTime),
     /// What Claude Code predicts the user sends next, after a turn.
     Suggestion(String),
     /// Settings files Claude Code skipped, so none of their rules or hooks apply.
@@ -659,16 +662,17 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
             response: Reply::Error { request_id, error },
         } => return Err(format!("Claude Code refused request {request_id}: {error}")),
         Message::ControlCancelRequest { request_id } => Shown(vec![Event::Withdrawn(request_id)]),
-        Message::Result { subtype, .. } if subtype == "success" => {
-            Shown(vec![Event::TurnEnd(TurnEnd::Done)])
-        }
         Message::Result {
-            terminal_reason: Some(reason),
-            ..
-        } if reason == "aborted_streaming" || reason == "aborted_tools" => {
-            Shown(vec![Event::TurnEnd(TurnEnd::Stopped)])
-        }
-        Message::Result { subtype, .. } => Shown(vec![Event::TurnEnd(TurnEnd::Failed(subtype))]),
+            subtype,
+            terminal_reason,
+            result_index,
+            credential_expires_at,
+        } => Shown(read_result(
+            subtype,
+            terminal_reason.as_deref(),
+            result_index,
+            credential_expires_at,
+        )?),
         Message::RateLimitEvent { rate_limit_info } => Shown(vec![read_limits(rate_limit_info)]),
         Message::PromptSuggestion { suggestion } => Shown(vec![Event::Suggestion(suggestion)]),
         Message::ConversationReset { session_id } => Shown(vec![Event::Reset {
@@ -691,6 +695,30 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
         Message::Unknown => Flagged(unknown(line, "message", "/type")),
     };
     Ok(class.into_events())
+}
+
+/// The end of a turn, as a result with `subtype` and `terminal_reason` tells, then when the
+/// sign-in ends, from the session's first result, which `result_index` 0 marks, as Claude Code's
+/// process numbers its results from 0.
+fn read_result(
+    subtype: String,
+    terminal_reason: Option<&str>,
+    result_index: Option<u64>,
+    credential_expires_at: Option<String>,
+) -> Result<Vec<Event>, String> {
+    let end = match terminal_reason {
+        _ if subtype == "success" => TurnEnd::Done,
+        Some("aborted_streaming" | "aborted_tools") => TurnEnd::Stopped,
+        _ => TurnEnd::Failed(subtype),
+    };
+    let mut events = vec![Event::TurnEnd(end)];
+    if let (Some(0), Some(time)) = (result_index, credential_expires_at) {
+        let ends = time
+            .parse::<jiff::Timestamp>()
+            .map_err(|error| format!("Unreadable sign-in end from Claude Code: {error}"))?;
+        events.push(Event::SignInEnds(SystemTime::from(ends)));
+    }
+    Ok(events)
 }
 
 /// What claudio does with a streamed piece of a reply, a subagent's when `is_subagent`, from
@@ -1242,6 +1270,10 @@ enum Message {
         /// Why the turn ended, which tells a turn an abort ended from one that failed, as both
         /// have the `subtype` `error_during_execution`.
         terminal_reason: Option<String>,
+        /// How many results Claude Code's process wrote before this one.
+        result_index: Option<u64>,
+        /// The latest time the account's sign-in ends for good.
+        credential_expires_at: Option<String>,
     },
     RateLimitEvent {
         rate_limit_info: RateLimitInfo,
@@ -2676,6 +2708,25 @@ mod tests {
             )[..],
             [Event::TurnEnd(TurnEnd::Stopped)]
         ));
+    }
+
+    #[test]
+    fn only_the_first_result_tells_when_the_sign_in_ends() {
+        let end = |index: u64| {
+            let line = json!({
+                "type": "result",
+                "subtype": "success",
+                "result_index": index,
+                "credential_expires_at": "2027-01-03T06:13:42.091Z",
+            });
+            read_events(&line.to_string()).expect("events")
+        };
+        let ends = since_epoch(1_798_956_822) + Duration::from_millis(91);
+        assert!(matches!(
+            end(0)[..],
+            [Event::TurnEnd(TurnEnd::Done), Event::SignInEnds(time)] if time == ends
+        ));
+        assert!(matches!(end(1)[..], [Event::TurnEnd(TurnEnd::Done)]));
     }
 
     #[test]

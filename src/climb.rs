@@ -25,6 +25,9 @@
 //!   but never overshoot, since claudio draws no row wider than the screen and a wider one joins
 //!   none. It needs nothing of the terminal.
 //!
+//! claudio tests what a terminal does wherever a test can show it, and goes by the terminal's
+//! name only where none can, as for what a resize does, which a program cannot cause.
+//!
 //! Which way works is a matter of the terminal, so [`check`] tries it once, as claudio starts:
 //! it writes a line that wraps, backspaces, and asks where the cursor ended, as one checks how
 //! wide a terminal draws a character by printing it and asking ([wcwidth]). Asking whether the
@@ -78,11 +81,15 @@ const UP: &str = "\x1b[A";
 /// and both keep the cursor on the same row of the prompt, so a shell that moves up as many rows
 /// as it drew redraws the prompt in place. A counted climb then lands exactly on the label row
 /// however the screen resized, even while a frame is still being written. Other terminals use
-/// the marks only for their keys that jump between prompts.
+/// the marks only for their keys that jump between prompts. The mark says `redraw=1`, that
+/// claudio redraws the whole prompt, since Ghostty keeps the last `redraw` it was given until
+/// another replaces it, and the shell that started claudio may have given another, as Ghostty's
+/// own integration for Bash gives `redraw=last`.
 /// Ref: <https://sw.kovidgoyal.net/kitty/shell-integration/#notes-for-shell-developers>
 /// Ref: <https://github.com/kovidgoyal/kitty/blob/master/kitty/screen.c>, `prevent_current_prompt_from_rewrapping`
 /// Ref: <https://github.com/ghostty-org/ghostty/pull/15199>
-pub const PROMPT_START: &str = "\x1b]133;A\x1b\\";
+/// Ref: <https://github.com/ghostty-org/ghostty/blob/main/src/terminal/osc/parsers/semantic_prompt.zig>, `Redraw`
+pub const PROMPT_START: &str = "\x1b]133;A;redraw=1\x1b\\";
 pub const INPUT_START: &str = "\x1b]133;B\x1b\\";
 
 /// Whether the terminal `name`, as it answers XTVERSION, keeps a marked prompt's rows on a

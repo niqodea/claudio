@@ -1,0 +1,10 @@
+.{
+    .name = .ghostty_engine,
+    .version = "0.0.0",
+    .fingerprint = 0x3c588d66a37819ec,
+    .minimum_zig_version = "0.17.0",
+    .dependencies = .{
+        .ghostty = .{ .path = "../../" },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "main.c" },
+}

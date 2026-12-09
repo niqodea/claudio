@@ -91,9 +91,9 @@ pub const PROMPT_START: &str = "\x1b]133;A;redraw=1\x1b\\";
 pub const INPUT_START: &str = "\x1b]133;B\x1b\\";
 
 /// Whether the terminal `name`, as it answers XTVERSION, keeps a marked prompt's rows on a
-/// resize: kitty 0.24.0 or later, as the tests show in kitty's engine. Ghostty is left out until a
-/// test in its engine shows it keeps the prompt's rows, since the fix for a prompt as wide as the
-/// screen, as the label row is, came after Ghostty's last release.
+/// resize: kitty 0.24.0 or later, as the tests show in kitty's engine. Ghostty needs no place here,
+/// since its backspace climbs exactly, as the tests show in its engine, so claudio never counts
+/// there.
 pub fn keeps_prompt_rows(name: Option<&str>) -> bool {
     let Some(version) = name.and_then(|name| name.strip_prefix("kitty(")?.strip_suffix(')')) else {
         return false;

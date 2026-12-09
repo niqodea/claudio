@@ -34,15 +34,21 @@ toml = { version = "1.2.1", default-features = false, features = ["std", "parse"
 unicode-width = "0.2"
 uuid = { version = "1", features = ["v4"] }
 
+# WezTerm's terminal engine, only for the tests: Cargo allows an optional dependency, which a
+# feature turns on, only here and not in [dev-dependencies]. WezTerm's maintainers do not publish it
+# on crates.io, so this is the Tattoy project's copy of it
+wezterm-term = { package = "tattoy-wezterm-term", version = "=0.1.0-fork.5", optional = true }
+
 [dev-dependencies]
 # The terminal the tests run claudio in, Alacritty's engine, which needs nothing installed
 alacritty_terminal = "0.26"
 
-# The tests that run a program from outside the repository, one feature for each program, so
-# `cargo test` needs nothing installed
+# The tests that run a program from outside the repository, or a terminal's engine, one feature
+# for each, so `cargo test` needs nothing installed
 [features]
 tmux = []
 vim = []
+wezterm = ["dep:wezterm-term"]
 
 [lints.clippy]
 pedantic = "warn"

@@ -9,10 +9,15 @@
 #![allow(dead_code, reason = "each test uses only part of the terminal")]
 
 mod alacritty;
+mod emulated;
 #[cfg(feature = "tmux")]
 mod tmux;
+#[cfg(feature = "wezterm")]
+mod wezterm;
 
 use std::path::Path;
+
+use emulated::Emulated;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -85,7 +90,21 @@ pub type Start = fn(u16, u16, &str) -> Box<dyn Terminal>;
 /// How to start each terminal a test runs in.
 pub fn terminals() -> Vec<Start> {
     vec![
-        |width, height, program| Box::new(alacritty::Alacritty::start(width, height, program)),
+        |width, height, program| {
+            let alacritty = alacritty::Alacritty::engine;
+            Box::new(Emulated::start(
+                "Alacritty",
+                alacritty,
+                width,
+                height,
+                program,
+            ))
+        },
+        #[cfg(feature = "wezterm")]
+        |width, height, program| {
+            let wezterm = wezterm::WezTerm::engine;
+            Box::new(Emulated::start("WezTerm", wezterm, width, height, program))
+        },
         #[cfg(feature = "tmux")]
         |width, height, program| Box::new(tmux::Tmux::start(width, height, program)),
     ]

@@ -41,6 +41,12 @@ mod wording;
 mod work;
 mod wrap;
 
+// Only the tests use WezTerm's engine, but a Cargo feature can turn on only a normal dependency,
+// not a dev-dependency, so the library names it to keep the unused-dependency lint quiet
+// Ref: <https://doc.rust-lang.org/rustc/lints/listing/allowed-by-default.html#unused-crate-dependencies>
+#[cfg(feature = "wezterm")]
+use wezterm_term as _;
+
 use std::collections::VecDeque;
 use std::env;
 use std::io::{BufRead, BufReader};

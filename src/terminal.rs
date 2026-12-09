@@ -17,15 +17,23 @@ use crate::log::{self, Record};
 use crate::text::Wrap;
 
 /// Asks whether the terminal wraps a line at spaces, `OSC 2029 ; ?`, which a terminal that can
-/// answers with `OSC 2029 ; 1`, then for its primary device attributes, `ESC [ c`, which every
-/// terminal answers ([xterm]). So a terminal that does not know the question answers only those,
-/// and claudio waits for no timeout, as the [kitty keyboard protocol] detects itself. The
-/// question is `OSC 2029`'s own, as OSC 10 and 11 answer `?` with the current color, since DECRQM
-/// asks only about a mode, and no general question exists for an OSC.
+/// answers with `OSC 2029 ; 1`. The question is `OSC 2029`'s own, as OSC 10 and 11 answer `?` with
+/// the current color, since DECRQM asks only about a mode, and no general question exists for an
+/// OSC.
+const ASK_WRAP_AT_SPACES: &[u8] = b"\x1b]2029;?\x1b\\";
+
+/// Asks the terminal's name and version, `ESC [ > 0 q` (XTVERSION), which a terminal that knows
+/// the question answers with `ESC P > | name ESC \\`, like `kitty(0.38.1)`. No question asks what
+/// a terminal does on a resize, so its name is the way to tell.
+const ASK_NAME: &[u8] = b"\x1b[>0q";
+
+/// Asks for the terminal's primary device attributes, `ESC [ c`, which every terminal answers
+/// ([xterm]), after the questions before it. So a terminal that does not know a question answers
+/// only this, and claudio waits for no timeout, as the [kitty keyboard protocol] detects itself.
 ///
 /// [xterm]: https://invisible-island.net/xterm/ctlseqs/ctlseqs.html#h3-Functions-using-CSI-_-ordered-by-the-final-character_s_
 /// [kitty keyboard protocol]: https://sw.kovidgoyal.net/kitty/keyboard-protocol/#detection-of-support-for-this-protocol
-const ASK_WRAP_AT_SPACES: &[u8] = b"\x1b]2029;?\x1b\\\x1b[c";
+const ASK_ATTRIBUTES: &[u8] = b"\x1b[c";
 
 /// How long claudio waits for the terminal's next answer, only for a terminal that answers nothing
 /// at all.
@@ -42,6 +50,8 @@ pub struct QuietTerminal {
     original: Settings,
     /// What the user typed while claudio read the terminal's answers itself, oldest first.
     typed: VecDeque<Event>,
+    /// The terminal's name and version, as it answered `ASK_NAME`, none when it did not.
+    name: Option<String>,
 }
 
 /// The terminal's settings.
@@ -63,6 +73,7 @@ impl QuietTerminal {
             terminal,
             original,
             typed: VecDeque::new(),
+            name: None,
         })
     }
 
@@ -115,41 +126,50 @@ impl QuietTerminal {
         Ok((col.get_zero_based(), line.get_zero_based()))
     }
 
-    /// Where Claude's prose wraps, as the config's `prose_wrap` asks: at spaces only once the
-    /// terminal says it can, and at the edge otherwise. It asks before anything else reads the
-    /// terminal, since termina drops an answer it does not know, like `OSC 2029`'s.
-    pub fn prose_wrap(&mut self, prose_wrap: ProseWrap) -> Result<Wrap, String> {
-        match prose_wrap {
-            ProseWrap::Edge => Ok(Wrap::Edge),
-            ProseWrap::AskSpaces => {
-                let can_wrap_at_spaces = self.wraps_at_spaces()?;
-                Ok(if can_wrap_at_spaces {
-                    Wrap::Spaces
-                } else {
-                    Wrap::Edge
-                })
-            }
-        }
-    }
-
-    /// Whether the terminal says it wraps a line at spaces, asked with `ASK_WRAP_AT_SPACES`. It
-    /// reads the answers itself, a byte at a time, so it reads nothing past their end, and keeps
-    /// what the user typed among them in `typed`.
-    fn wraps_at_spaces(&mut self) -> Result<bool, String> {
-        write_out(ASK_WRAP_AT_SPACES)?;
+    /// Asks the terminal its name, which `name` then gives, and where Claude's prose wraps, as the
+    /// config's `prose_wrap` asks: at spaces only once the terminal says it can, and at the edge
+    /// otherwise. It asks before anything else reads the terminal, since termina drops an answer
+    /// it does not know, like `OSC 2029`'s. It reads the answers itself, a byte at a time, so it
+    /// reads nothing past their end, and keeps what the user typed among them in `typed`.
+    pub fn ask(&mut self, prose_wrap: ProseWrap) -> Result<Wrap, String> {
+        let asks_spaces = prose_wrap == ProseWrap::AskSpaces;
+        let questions = [
+            if asks_spaces { ASK_WRAP_AT_SPACES } else { b"" },
+            ASK_NAME,
+            ASK_ATTRIBUTES,
+        ];
+        write_out(&questions.concat())?;
         let mut bytes = Vec::new();
-        let wraps = loop {
-            if let Some(wraps) = read_answers(&bytes) {
-                break wraps;
+        let answers = loop {
+            if let Some(answers) = read_answers(&bytes) {
+                break answers;
             }
             match read_byte()? {
                 Some(byte) => bytes.push(byte),
-                None => break false,
+                None => break Answers::default(),
             }
         };
         self.typed.extend(typed_events(&bytes));
-        Ok(wraps)
+        self.name = answers.name;
+        Ok(if asks_spaces && answers.wraps_at_spaces {
+            Wrap::Spaces
+        } else {
+            Wrap::Edge
+        })
     }
+
+    /// The terminal's name and version, like `kitty(0.38.1)`, once `ask` asked it, none when the
+    /// terminal did not answer.
+    pub fn name(&self) -> Option<&str> {
+        self.name.as_deref()
+    }
+}
+
+/// What the terminal answered as claudio started.
+#[derive(Debug, Default, PartialEq)]
+struct Answers {
+    wraps_at_spaces: bool,
+    name: Option<String>,
 }
 
 /// What the terminal sends, in the order it sent it: first what the user typed while claudio
@@ -215,16 +235,24 @@ fn typed_events(bytes: &[u8]) -> Vec<Event> {
 }
 
 /// What the terminal's `answers` say once they end with its device attributes, `ESC [ ? … c`:
-/// whether `ESC ] 2029 ; 1` came before them.
-fn read_answers(answers: &[u8]) -> Option<bool> {
+/// whether `ESC ] 2029 ; 1` came before them, and the name in `ESC P > | name ESC \\`.
+fn read_answers(answers: &[u8]) -> Option<Answers> {
     let start = answers.windows(3).rposition(|bytes| bytes == b"\x1b[?")?;
     let (last, parameters) = answers[start + 3..].split_last()?;
     let is_whole =
         *last == b'c' && (parameters.iter()).all(|byte| byte.is_ascii_digit() || *byte == b';');
-    is_whole.then(|| {
-        answers[..start]
-            .windows(8)
-            .any(|bytes| bytes == b"\x1b]2029;1")
+    if !is_whole {
+        return None;
+    }
+    let before = &answers[..start];
+    let name = (before.windows(4).position(|bytes| bytes == b"\x1bP>|")).and_then(|at| {
+        let name = &before[at + 4..];
+        let end = name.windows(2).position(|bytes| bytes == b"\x1b\\")?;
+        Some(String::from_utf8_lossy(&name[..end]).into_owned())
+    });
+    Some(Answers {
+        wraps_at_spaces: before.windows(8).any(|bytes| bytes == b"\x1b]2029;1"),
+        name,
     })
 }
 
@@ -347,10 +375,21 @@ mod tests {
 
     #[test]
     fn a_terminal_wraps_at_spaces_only_when_it_says_so_before_its_attributes() {
+        let wraps = |answers: &[u8]| read_answers(answers).map(|answers| answers.wraps_at_spaces);
         assert_eq!(
-            read_answers(&[b"\x1b]2029;1\x1b\\", ATTRIBUTES].concat()),
+            wraps(&[b"\x1b]2029;1\x1b\\", ATTRIBUTES].concat()),
             Some(true)
         );
-        assert_eq!(read_answers(ATTRIBUTES), Some(false));
+        assert_eq!(wraps(ATTRIBUTES), Some(false));
+    }
+
+    #[test]
+    fn a_terminal_names_itself_only_when_it_knows_the_question() {
+        let named = [b"\x1bP>|kitty(0.38.1)\x1b\\".as_slice(), ATTRIBUTES].concat();
+        let name = |answers: &[u8]| read_answers(answers).and_then(|answers| answers.name);
+        assert_eq!(name(&named), Some("kitty(0.38.1)".to_string()));
+        assert_eq!(name(ATTRIBUTES), None);
+        // The name is an answer, not keys the user typed
+        assert_eq!(typed_events(&named), []);
     }
 }

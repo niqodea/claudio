@@ -275,7 +275,12 @@ impl InputLine {
             Climb::Counted
         };
         if climb == Climb::Counted {
-            lock(&shared).output.show_inexact_redraw();
+            let output = &mut lock(&shared).output;
+            if climb::keeps_prompt_rows(terminal.name()) {
+                output.show_inexact_unfinished_line();
+            } else {
+                output.show_inexact_redraw();
+            }
         }
         Ok(InputLine {
             shared,
@@ -1157,11 +1162,20 @@ impl InputLine {
             let live_rows = open_rows.len() + label_height + box_rows.len();
             (live_rows.saturating_sub(1), 0)
         };
+        let open_count = open_rows.len();
+        let box_count = box_rows.len();
         let lines: Vec<ScreenRow> = (open_rows.into_iter())
             .chain(label_row)
             .chain(box_rows)
             .collect();
-        let text: Vec<String> = lines.iter().map(ScreenRow::to_terminal).collect();
+        let mut text: Vec<String> = lines.iter().map(ScreenRow::to_terminal).collect();
+        // The prompt starts at the label row, or at the box without one
+        if let Some(row) = text.get_mut(open_count) {
+            row.insert_str(0, climb::PROMPT_START);
+        }
+        if box_count > 0 {
+            text[open_count + label_height].insert_str(0, climb::INPUT_START);
+        }
         out.extend(text.join("\r\n").as_bytes());
         let lines_below_cursor = lines.len().saturating_sub(cursor_line + 1);
         climb::write(

@@ -43,7 +43,7 @@ For anything claudio lacks, `claudio claude run --resume <id>` opens the same se
 
 - claudio is not made or endorsed by Anthropic.
 - claudio runs only the Claude Code version it was checked against, since it relies on undocumented behavior. Newer versions come with claudio's releases.
-- claudio is tested in tmux. Other terminals may work, but resizing the window may leave stray copies of the input box in your scrollback.
+- claudio's tests run in tmux and in the engines of Alacritty and WezTerm. On a resize, tmux keeps the label row and the input box in place, and so does kitty 0.34 or later, going by kitty's source code, though the tests do not run in kitty. In other terminals a resize can leave stray copies of the label row and the box on screen or in your scrollback, and claudio warns about this as it starts.
 
 ## Learn more
 

@@ -71,6 +71,38 @@ pub const BACKSPACE_WRAPS_OFF: &str = "\x1b[?45l";
 
 const UP: &str = "\x1b[A";
 
+/// Marks the label row as the start of a prompt, `OSC 133 ; A`, and the box as where the user's
+/// input starts, `OSC 133 ; B`, as shells mark theirs. The box takes input while Claude replies
+/// too, so every frame marks them. Some terminals keep a marked prompt from wrapping again on a
+/// resize: kitty copies the prompt's rows back unchanged and Ghostty clears the prompt's rows,
+/// and both keep the cursor on the same row of the prompt, so a shell that moves up as many rows
+/// as it drew redraws the prompt in place. A counted climb then lands exactly on the label row
+/// however the screen resized, even while a frame is still being written. Other terminals use
+/// the marks only for their keys that jump between prompts.
+/// Ref: <https://sw.kovidgoyal.net/kitty/shell-integration/#notes-for-shell-developers>
+/// Ref: <https://github.com/kovidgoyal/kitty/blob/master/kitty/screen.c>, `prevent_current_prompt_from_rewrapping`
+/// Ref: <https://github.com/ghostty-org/ghostty/pull/15199>
+pub const PROMPT_START: &str = "\x1b]133;A\x1b\\";
+pub const INPUT_START: &str = "\x1b]133;B\x1b\\";
+
+/// Whether the terminal `name`, as it answers XTVERSION, keeps a marked prompt's rows on a
+/// resize: kitty 0.34.0 or later, whose code was checked, and which copies the prompt's rows back
+/// since then. Ghostty is left out until a test in its engine shows it keeps the prompt's rows,
+/// since the fix for a prompt as wide as the screen, as the label row is, came after Ghostty's
+/// last release.
+/// Ref: <https://sw.kovidgoyal.net/kitty/changelog/>, 0.34.0, "Fix flickering of prompt during
+/// window resize"
+pub fn keeps_prompt_rows(name: Option<&str>) -> bool {
+    let Some(version) = name.and_then(|name| name.strip_prefix("kitty(")?.strip_suffix(')')) else {
+        return false;
+    };
+    let mut numbers = version
+        .split('.')
+        .map(|number| number.parse::<u32>().unwrap_or(0));
+    let (major, minor) = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+    (major, minor) >= (0, 34)
+}
+
 /// Erases the cursor's row, with the cursor at its first column, and all the rows below. It
 /// erases below from the row's second column, then the row whole, since tmux takes an erase
 /// below from the screen's top-left corner for clearing the screen, and by default moves the
@@ -179,6 +211,16 @@ mod tests {
         let mut out = Vec::new();
         write(&mut out, climb, lines, width);
         String::from_utf8(out).expect("the climb is ASCII")
+    }
+
+    #[test]
+    fn only_kitty_since_0_34_keeps_the_prompts_rows() {
+        assert!(keeps_prompt_rows(Some("kitty(0.34.0)")));
+        assert!(keeps_prompt_rows(Some("kitty(1.2.3)")));
+        assert!(!keeps_prompt_rows(Some("kitty(0.33.1)")));
+        assert!(!keeps_prompt_rows(Some("ghostty 1.4.0")));
+        assert!(!keeps_prompt_rows(Some("tmux 3.8")));
+        assert!(!keeps_prompt_rows(None));
     }
 
     #[test]

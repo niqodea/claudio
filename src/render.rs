@@ -651,7 +651,17 @@ impl Output {
     pub fn show_inexact_redraw(&mut self) {
         self.show_notice(Notice::new(
             NoticeMark::Warning,
-            "a resize can leave copies of the label row and box in the scrollback, which tmux 3.5 avoids",
+            "a resize can leave copies of the label row and box, which tmux and kitty avoid",
+        ));
+    }
+
+    /// Warns that a resize can leave a copy of the start of the line Claude is writing, in a
+    /// terminal like kitty that keeps the label row and the box in place but wraps the line above
+    /// the label row again.
+    pub fn show_inexact_unfinished_line(&mut self) {
+        self.show_notice(Notice::new(
+            NoticeMark::Warning,
+            "a resize while Claude writes can leave a copy of the line's start, which tmux avoids",
         ));
     }
 

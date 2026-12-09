@@ -196,6 +196,21 @@ fn a_shrink_below_the_unfinished_line_leaves_one_copy_of_its_start() {
     }
 }
 
+/// Each frame marks the label row as a prompt's start and the box as its input, `OSC 133`, so a
+/// terminal that keeps a marked prompt in place on a resize, like kitty, keeps the live rows.
+#[test]
+fn each_frame_marks_the_label_row_as_a_prompt_and_the_box_as_its_input() {
+    for start in common::terminals() {
+        let session = Session::start(start, 62, 14);
+        let output = session.output();
+        let prompt = output.rfind("\x1b]133;A").expect("a prompt's start");
+        // The label row starts with the marks of whose turn it is, then its colors
+        let label = output.rfind("››").expect("the label row");
+        let input = output.rfind("\x1b]133;B").expect("an input's start");
+        assert!(prompt < label && label < input, "{output:?}");
+    }
+}
+
 /// The rows of the input box, by default.
 const BOX_ROWS: usize = 3;
 

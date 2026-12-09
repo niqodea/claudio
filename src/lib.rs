@@ -569,7 +569,7 @@ fn run() -> Result<Exit, String> {
     let termination = Termination::catch(&break_signal)
         .map_err(|error| format!("cannot catch the signals that end claudio: {error}"))?;
     let mut quiet_terminal = QuietTerminal::new()?;
-    let prose_wrap = quiet_terminal.prose_wrap(config.prose_wrap)?;
+    let prose_wrap = quiet_terminal.ask(config.prose_wrap)?;
     // vi when EDITOR is unset or empty, since POSIX requires a vi on every system it covers
     let editor_command = env::var("EDITOR")
         .ok()

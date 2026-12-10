@@ -28,7 +28,7 @@ use crate::work::{Call, End, Resulted, Work};
 use crate::style::{DONE_OR_ADDED, FAILED_OR_REMOVED, STRONG, SUBDUED, Style, YOURS};
 use crate::text::{Line, Row, Span, Text, Wrap};
 use crate::wording::{
-    CallMark, Hint, Notice, NoticeMark, PART, SessionEnd, answer_label, command_hint,
+    CallMark, Hint, Notice, NoticeMark, PART, SessionEnd, answer_label, command_hint, command_text,
     labeled_reply_mark, part, parts, reply_mark, session_end, user_line, user_marks, with_hint,
 };
 
@@ -277,7 +277,7 @@ impl Output {
     /// Marks a command the user runs, which Claude Code runs in place of Claude, so the
     /// conversation reads what comes of it as the command's.
     pub fn show_command(&mut self, command: &str) {
-        self.show_user_line(&format!("/{command}"));
+        self.show_user_line(&command_text(command));
     }
 
     /// Adds a line of what the user did, in the user's section, as a message, so what answers it
@@ -801,7 +801,7 @@ impl Output {
         self.show_command(command);
         match answer {
             Ok(answer) => {
-                self.reply_label = Some("/btw");
+                self.reply_label = Some(":btw");
                 self.show_text_end(&answer);
                 self.reply_label = None;
             }
@@ -1204,7 +1204,7 @@ mod tests {
         output.show_text_end("");
         let text: Vec<String> = output.take_lines().iter().map(Line::text).collect();
         assert_eq!(text[1..4], ["One.", "", "Two."]);
-        assert_eq!(text[4..], ["›› /btw why?", "‹‹ /btw", "Because."]);
+        assert_eq!(text[4..], ["›› :btw why?", "‹‹ :btw", "Because."]);
     }
 
     #[test]
@@ -2049,7 +2049,7 @@ mod tests {
         assert_eq!(
             output.take_rows(),
             [
-                user_line("/compact"),
+                user_line(":compact"),
                 reply_mark().into(),
                 Notice::new(NoticeMark::Noted, "compacted from 19,812 to 6,578 tokens").lines()[0]
                     .clone()

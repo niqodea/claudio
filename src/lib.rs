@@ -365,8 +365,10 @@ impl Shared {
             self.release_withdrawn();
             return;
         }
-        let text = (self.take_queued(id))
-            .or_else(|| self.take_command(id).map(|command| format!("/{command}")));
+        let text = (self.take_queued(id)).or_else(|| {
+            self.take_command(id)
+                .map(|command| wording::command_text(&command))
+        });
         if let Some(text) = text {
             self.output.show_dropped_message(&text);
         }
@@ -1157,7 +1159,7 @@ mod tests {
         let lines: Vec<String> = (shared.output.take_lines().iter())
             .map(text::Line::text)
             .collect();
-        assert!(lines.iter().any(|line| line == "›› /cost"));
+        assert!(lines.iter().any(|line| line == "›› :cost"));
         assert!(shared.sent_commands.is_empty());
     }
 

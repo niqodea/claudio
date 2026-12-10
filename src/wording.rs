@@ -254,6 +254,12 @@ impl Notice {
     }
 }
 
+/// A command the user ran, as they typed it after `:`, like `:model sonnet`, so the conversation
+/// reads as what they typed rather than as Claude Code's `/model sonnet`.
+pub fn command_text(command: &str) -> String {
+    format!(":{command}")
+}
+
 /// A line of what the user did, like a command, on the bar, where the user's lines
 /// are, in the style of the label row's state. Only the user's lines are on the bar.
 pub fn user_line(what: &str) -> Row {
@@ -281,7 +287,7 @@ pub fn reply_mark() -> Line {
 
 /// The marks in front of a reply that is not Claude's own words in the conversation, on a row of
 /// their own, with `label` saying what it is: `summarized` for a narration, which the API sends
-/// only as a summary of what Claude wrote, and `/btw` for the answer to a side question, which
+/// only as a summary of what Claude wrote, and `:btw` for the answer to a side question, which
 /// the conversation never holds. The word goes on the mark's row rather than after the text,
 /// where Claude Code's interface puts ` · summarized`, so claudio's words stay off a line of
 /// words from elsewhere, as a `Notice` keeps them. It is dim, since it says something about the

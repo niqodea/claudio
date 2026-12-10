@@ -1169,13 +1169,7 @@ impl InputLine {
             .chain(box_rows)
             .collect();
         let mut text: Vec<String> = lines.iter().map(ScreenRow::to_terminal).collect();
-        // The prompt starts at the label row, or at the box without one
-        if let Some(row) = text.get_mut(open_count) {
-            row.insert_str(0, climb::PROMPT_START);
-        }
-        if box_count > 0 {
-            text[open_count + label_height].insert_str(0, climb::INPUT_START);
-        }
+        mark_prompt(&mut text, open_count, label_height, box_count);
         out.extend(text.join("\r\n").as_bytes());
         let lines_below_cursor = lines.len().saturating_sub(cursor_line + 1);
         climb::write(
@@ -2433,9 +2427,47 @@ fn describe_work(output: &Output, work: &Work, queued: usize) -> Option<String> 
     })
 }
 
+/// Marks the live rows below the line Claude still writes, its `open_count` rows, as a prompt:
+/// the prompt starts at the label row, `label_height` rows, or at the box without one, and the
+/// input at the box, `box_count` rows.
+/// The input is marked first, so that without a label row the prompt's start goes in front of it.
+fn mark_prompt(text: &mut [String], open_count: usize, label_height: usize, box_count: usize) {
+    if box_count > 0 {
+        text[open_count + label_height].insert_str(0, climb::INPUT_START);
+    }
+    if let Some(row) = text.get_mut(open_count) {
+        row.insert_str(0, climb::PROMPT_START);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_label_row_starts_a_prompt_and_the_box_its_input() {
+        let rows = |open: &[&str], label: &[&str], input: &[&str]| {
+            let mut text: Vec<String> = [open, label, input]
+                .concat()
+                .iter()
+                .map(|row| (*row).to_string())
+                .collect();
+            mark_prompt(&mut text, open.len(), label.len(), input.len());
+            text
+        };
+        let (a, b) = (climb::PROMPT_START, climb::INPUT_START);
+        assert_eq!(
+            rows(&["Claude writes"], &["›› label"], &["box", "more"]),
+            [
+                "Claude writes".to_string(),
+                format!("{a}›› label"),
+                format!("{b}box"),
+                "more".to_string()
+            ]
+        );
+        assert_eq!(rows(&[], &[], &["box"]), [format!("{a}{b}box")]);
+        assert_eq!(rows(&[], &["›› label"], &[]), [format!("{a}›› label")]);
+    }
 
     #[test]
     fn the_queue_follows_what_claude_does_while_messages_wait() {

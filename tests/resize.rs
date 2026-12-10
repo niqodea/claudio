@@ -14,9 +14,9 @@
 //!   rows, at the top, while it holds rows, and adds the rest as empty rows at the bottom
 //!
 //! tmux 3.8 has all five. Alacritty 0.26's engine lacks the first, and wraps the box's empty
-//! rows too, and kitty 0.24's engine lacks the last, so the tests of these rules run only in
-//! terminals where backspace at a row's start goes up onto the row that wrapped into it, while
-//! the tests of what a user sees, no lost lines and no stray label rows, run in every terminal.
+//! rows too, kitty 0.24's engine lacks the last, and Ghostty 1.4.0's backspace goes up, yet its
+//! engine fails most of these tests. So the tests of these rules run only in tmux, while the tests
+//! of what a user sees, no lost lines and no stray label rows, run in every terminal.
 //!
 //! # The screen
 //!
@@ -408,9 +408,9 @@ fn a_full_row_of_the_box_wraps_as_the_label_row_does() {
 struct Session {
     terminal: Box<dyn Terminal>,
     dir: tempfile::TempDir,
-    /// The messages sent, each with whether the test waited for its reply's two blocks, which the
-    /// session checks the conversation for as it ends.
-    sent: RefCell<Vec<(String, bool)>>,
+    /// The conversation's lines that the test sent or waited for, in order, which the session
+    /// checks the conversation for as it ends: each message, and the two blocks of each reply.
+    expected: RefCell<Vec<String>>,
 }
 
 impl Session {
@@ -435,7 +435,7 @@ impl Session {
         let session = Session {
             terminal: start(width, height, &program),
             dir,
-            sent: RefCell::new(Vec::new()),
+            expected: RefCell::new(Vec::new()),
         };
         session
             .terminal
@@ -497,7 +497,6 @@ impl Session {
             let message = format!("filler {sent}");
             self.send_message(&message);
             self.wait_for_reply_to(&message);
-            self.wait_until_settled();
         }
         sent
     }
@@ -575,14 +574,13 @@ impl Session {
     fn send_message(&self, text: &str) {
         self.terminal.type_text(text);
         self.terminal.press(Key::Enter);
-        self.sent.borrow_mut().push((text.to_string(), false));
+        self.expected.borrow_mut().push(text.to_string());
     }
 
-    /// Notes that the reply to `message`, its two blocks, is in the conversation.
-    fn note_reply(&self, message: &str) {
-        if let Some(sent) = (self.sent.borrow_mut().iter_mut()).rfind(|(text, _)| text == message) {
-            sent.1 = true;
-        }
+    /// Notes that the reply's two blocks are in the conversation.
+    fn note_reply(&self) {
+        let mut expected = self.expected.borrow_mut();
+        expected.extend([FIRST_BLOCK.to_string(), SECOND_BLOCK.to_string()]);
     }
 
     fn wait_for_reply_to(&self, message: &str) {
@@ -596,7 +594,7 @@ impl Session {
             .wait_until(&format!("the reply to {message}"), &mut || {
                 self.after_reply(message, SECOND_BLOCK).is_some()
             });
-        self.note_reply(message);
+        self.note_reply();
         self.wait_until_settled();
     }
 
@@ -612,8 +610,9 @@ impl Session {
                     && self.terminal.screen().contains(IDLE)
             });
         if end == SECOND_BLOCK {
-            self.note_reply(message);
+            self.note_reply();
         }
+        self.wait_until_settled();
     }
 
     /// What claudio wrote from the end of its reply to `message`, once it wrote the reply up to `end`.
@@ -647,25 +646,14 @@ impl Drop for Session {
         if thread::panicking() {
             return;
         }
-        let sent = self.sent.borrow();
+        let expected = self.expected.borrow();
         let history = self.terminal.history();
-        let is_sent = |line: &str| sent.iter().any(|(text, _)| text == line);
         let shown: Vec<&str> = (history.lines().map(str::trim))
-            .filter(|line| is_sent(line) || [FIRST_BLOCK, SECOND_BLOCK].contains(line))
-            .collect();
-        let expected: Vec<&str> = (sent.iter())
-            .flat_map(|(text, replied)| {
-                let reply: &[&str] = if *replied {
-                    &[FIRST_BLOCK, SECOND_BLOCK]
-                } else {
-                    &[]
-                };
-                std::iter::once(text.as_str()).chain(reply.iter().copied())
-            })
+            .filter(|line| expected.iter().any(|text| text == line))
             .collect();
         assert_eq!(
             shown,
-            expected,
+            *expected,
             "in {}, the conversation lost or repeated lines:\n{history}",
             self.terminal.name()
         );

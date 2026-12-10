@@ -709,6 +709,9 @@ pub(crate) fn a_queued_message_is_told_as_claude_reads_it(fake: &Hermetic) -> Re
                 text: REPLY_OK_MESSAGE,
             })?;
         }
+        let [_, second] = QUEUED_MESSAGE_IDS;
+        lines.extend(run.read_until(|line| is_lifecycle(line, second, "queued"))?);
+        run.release()?;
         lines.extend(run.read_until(is_turn_end)?);
         lines.extend(run.read_until(is_turn_end)?);
         Ok(lines)
@@ -740,9 +743,9 @@ pub(crate) fn a_queued_message_is_withdrawn_until_claude_reads_it(
             })?;
         }
         run.send(&protocol::Command::Withdraw { message_id: second })?;
-        lines.extend(
-            run.read_until(|line| line["command_uuid"] == first && line["state"] == "started")?,
-        );
+        lines.extend(run.read_until(|line| line["type"] == "control_response")?);
+        run.release()?;
+        lines.extend(run.read_until(|line| is_lifecycle(line, first, "started"))?);
         run.send(&protocol::Command::Withdraw { message_id: first })?;
         lines.extend(run.read_until(|line| line["type"] == "control_response")?);
         Ok(lines)
@@ -777,7 +780,12 @@ pub const SLOW_REPLY_MESSAGE: &str = "Reply slowly";
 pub const QUEUED_MESSAGE_IDS: [&str; 2] = ["claudio-check-queued-1", "claudio-check-queued-2"];
 const QUEUE_KINDS: &[&str] = &["message read", "text end", "turn end"];
 
-pub use crate::fake_api::SLOW_REPLY;
+pub use crate::fake_api::{SLOW_REPLY, wait_for_release};
+
+/// Whether `line` says the message `id` is in `state`.
+fn is_lifecycle(line: &Value, id: &str, state: &str) -> bool {
+    line["command_uuid"] == id && line["state"] == state
+}
 
 /// The line that says the message `id` is in `state` of Claude Code's queue, like `started`.
 #[must_use]
@@ -1494,7 +1502,8 @@ pub const STOPPED_CALL_MESSAGE: &str = "Run sleep 5 with Bash";
 pub const REPLY_OK_MESSAGE: &str = "Reply ok";
 
 /// A command that runs until the check creates [`RELEASE_FILE`] in the directory Claude Code runs
-/// in, so the check, rather than a sleep, decides when the command ends.
+/// in, so the check, rather than a sleep, decides when the command ends. The fake API's slow
+/// reply ends on the same file.
 pub const HELD_COMMAND: &str = "until [ -e released ]; do sleep 0.1; done";
 pub const RELEASE_FILE: &str = "released";
 pub const HELD_TASK_MESSAGE: &str =
@@ -1986,11 +1995,14 @@ impl Hermetic<'_> {
         permission_mode: &str,
         act: impl FnOnce(&mut Run) -> Result<Vec<Value>, String>,
     ) -> Result<Vec<String>, String> {
-        let api = FakeApi::start(classifier_delay)?;
+        let directory =
+            tempfile::tempdir().map_err(|error| format!("cannot create a directory: {error}"))?;
+        let api = FakeApi::start(classifier_delay, directory.path().join(RELEASE_FILE))?;
         let config =
             tempfile::tempdir().map_err(|error| format!("cannot create a directory: {error}"))?;
         let config_path = config.path().to_string_lossy();
-        let mut run = Run::start(
+        let mut run = Run::start_in(
+            directory,
             self.program,
             &["--model", MODEL, "--permission-mode", permission_mode],
             &[
@@ -2178,6 +2190,18 @@ impl Run {
     ) -> Result<Self, String> {
         let directory =
             tempfile::tempdir().map_err(|error| format!("cannot create a directory: {error}"))?;
+        Run::start_in(directory, program, args, env, removed, timeout)
+    }
+
+    /// Starts `program` as [`Run::start`] does, in `directory`.
+    fn start_in(
+        directory: tempfile::TempDir,
+        program: &Path,
+        args: &[&str],
+        env: &[(&str, &str)],
+        removed: &[&str],
+        timeout: Duration,
+    ) -> Result<Self, String> {
         let mut command = claude_code::command(program);
         command
             .args(args)

@@ -34,10 +34,11 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -54,8 +55,9 @@ pub struct FakeApi {
 }
 
 impl FakeApi {
-    /// Starts the fake on a free port, with the classifier answering after `classifier_delay`.
-    pub fn start(classifier_delay: Duration) -> Result<Self, String> {
+    /// Starts the fake on a free port, with the classifier answering after `classifier_delay`,
+    /// and the slow reply ending once `release` exists.
+    pub fn start(classifier_delay: Duration, release: PathBuf) -> Result<Self, String> {
         let listener = TcpListener::bind("127.0.0.1:0")
             .map_err(|error| format!("cannot start the fake API: {error}"))?;
         let port = listener
@@ -65,8 +67,8 @@ impl FakeApi {
         let (sender, errors) = mpsc::channel();
         thread::spawn(move || {
             for stream in listener.incoming().map_while(Result::ok) {
-                let sender = sender.clone();
-                thread::spawn(move || answer(&stream, classifier_delay, &sender));
+                let (sender, release) = (sender.clone(), release.clone());
+                thread::spawn(move || answer(&stream, classifier_delay, &release, &sender));
             }
         });
         Ok(FakeApi {
@@ -92,7 +94,7 @@ impl FakeApi {
 static CALLS: AtomicU64 = AtomicU64::new(0);
 
 /// Answers the request on `stream` by its rule, or with an error that `errors` gets.
-fn answer(stream: &TcpStream, classifier_delay: Duration, errors: &Sender<String>) {
+fn answer(stream: &TcpStream, classifier_delay: Duration, release: &Path, errors: &Sender<String>) {
     let result = read_request(stream).and_then(|(start, body)| {
         if start.starts_with("HEAD /api/hello ") {
             return write(stream, "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -111,7 +113,7 @@ fn answer(stream: &TcpStream, classifier_delay: Duration, errors: &Sender<String
             )?;
             for event in stream_events(&message, &blocks) {
                 if event["type"] == "content_block_stop" && is_slow(&blocks) {
-                    thread::sleep(SLOW_REPLY_PAUSE);
+                    wait_for_release(release);
                 }
                 let name = event["type"].as_str().unwrap_or_default();
                 write(stream, &format!("event: {name}\ndata: {event}\n\n"))?;
@@ -240,10 +242,20 @@ fn reply(
     ))
 }
 
-/// The text of the reply to `Reply slowly`, which the fake streams, then holds for
-/// `SLOW_REPLY_PAUSE` before it ends the reply, so a check can act while Claude writes.
+/// The text of the reply to `Reply slowly`, which the fake streams, then holds until the check
+/// releases it, so the check can act while Claude writes.
 pub const SLOW_REPLY: &str = "slowly";
-const SLOW_REPLY_PAUSE: Duration = Duration::from_secs(3);
+
+/// Waits until `release` exists, or `SLOW_REPLY_LIMIT` passed, so a slow reply ends without a
+/// release too, as when a check interrupts it or a person types `Reply slowly` to the fake
+/// Claude Code.
+pub fn wait_for_release(release: &Path) {
+    let start = Instant::now();
+    while !release.exists() && start.elapsed() < SLOW_REPLY_LIMIT {
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+const SLOW_REPLY_LIMIT: Duration = Duration::from_secs(3);
 
 /// Whether `blocks` are the reply to `Reply slowly`.
 fn is_slow(blocks: &[Value]) -> bool {

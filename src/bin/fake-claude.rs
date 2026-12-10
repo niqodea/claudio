@@ -447,14 +447,14 @@ impl Fake {
         }
     }
 
-    /// Sends the slow reply to `message`: its start at once, then its end after a while, on a
+    /// Sends the slow reply to `message`: its start at once, then its end once released, on a
     /// thread, and the turn of the messages that waited meanwhile.
     fn send_slow_reply(&mut self) {
         send(&text_delta(0, contract::SLOW_REPLY).to_string());
         let queue = Arc::new(Mutex::new(Some(Vec::<Value>::new())));
         let (thread_queue, sends_states) = (Arc::clone(&queue), self.sends_states);
         let thread = thread::spawn(move || {
-            thread::sleep(Duration::from_secs(3));
+            contract::wait_for_release(Path::new(contract::RELEASE_FILE));
             // An interrupt took the queue and ended the turn
             let Some(waiting) = thread_queue.lock().expect("the queue's lock").take() else {
                 return;

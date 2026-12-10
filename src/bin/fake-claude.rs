@@ -154,6 +154,9 @@ impl Fake {
                 note_usage_fetch();
                 respond(message, &plan_usage());
             }
+            Some("side_question") => {
+                respond(message, &json!({"response": "ok", "synthetic": false}));
+            }
             Some("cancel_async_message") => self.withdraw(message),
             Some("interrupt") if self.is_slow_reply_running() => {
                 self.stop_slow_reply();

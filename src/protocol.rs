@@ -22,6 +22,7 @@ const MCP_REQUEST_ID: &str = "mcp";
 const EFFORT_REQUEST_ID: &str = "effort";
 /// The start of the id of a withdrawal's request, which the withdrawn message's id ends.
 const WITHDRAW_REQUEST_PREFIX: &str = "withdraw-";
+const SIDE_QUESTION_REQUEST_PREFIX: &str = "btw-";
 /// The start of the id of a move to the background, which ends with the call's id.
 const MOVE_REQUEST_PREFIX: &str = "move-";
 
@@ -162,6 +163,11 @@ pub enum Event {
     ///
     /// Ref: `SDKControlCancelRequest` in `sdk.d.ts`
     Withdrawn(String),
+    /// Claude's answer to the side question with this id, or why Claude Code gave none.
+    SideAnswer {
+        id: String,
+        answer: Result<String, String>,
+    },
     /// A request this client has no answer for. Claude Code waits on it until it is refused.
     Unsupported {
         request_id: String,
@@ -449,6 +455,16 @@ pub enum Command<'a> {
         request_id: String,
         task_id: &'a str,
     },
+    /// Asks Claude a side question, as Claude Code's `/btw` does: Claude answers from the
+    /// conversation, with no tools, while a turn goes on, and neither the question nor the
+    /// answer joins the conversation. The request's id carries the question's, so the answer
+    /// names the question.
+    ///
+    /// Undocumented: [`crate::contract::a_side_question_is_answered_as_a_string`]
+    SideQuestion {
+        id: &'a str,
+        question: &'a str,
+    },
     /// Starts the session. Claude Code answers with the account that pays for it. It declares
     /// that the user stops each background task on its own, `perTaskStopAffordance`, so an
     /// interrupt stops the turn alone, and the background tasks go on until they end or are
@@ -522,6 +538,10 @@ impl Command<'_> {
             } => control_request(
                 request_id,
                 &json!({"subtype": "stop_task", "task_id": task_id}),
+            ),
+            Command::SideQuestion { id, question } => control_request(
+                &format!("{SIDE_QUESTION_REQUEST_PREFIX}{id}"),
+                &json!({"subtype": "side_question", "question": question}),
             ),
             Command::Initialize => control_request(
                 INITIALIZE_REQUEST_ID,
@@ -657,6 +677,14 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
         } if request_id == CONTEXT_REQUEST_ID => Shown(vec![Event::Incompatible(format!(
             "Claude Code refused the context's usage: {error}"
         ))]),
+        Message::ControlResponse {
+            response: Reply::Error { request_id, error },
+        } if request_id.starts_with(SIDE_QUESTION_REQUEST_PREFIX) => {
+            Shown(vec![Event::SideAnswer {
+                id: request_id[SIDE_QUESTION_REQUEST_PREFIX.len()..].to_string(),
+                answer: Err(error),
+            }])
+        }
         Message::ControlResponse {
             response: Reply::Error { request_id, error },
         } => return Err(format!("Claude Code refused request {request_id}: {error}")),
@@ -954,6 +982,7 @@ fn read_system(system: System, line: &str) -> Class {
             Skipped("a task's other changes, like its end, come in messages of their own")
         }
         System::TaskProgress => Skipped("a task shows only as it starts and ends"),
+        System::ControlRequestProgress => Skipped("a side question shows once it is answered"),
         System::HookStarted | System::HookProgress => {
             Skipped("how a hook ends tells all that matters of it")
         }
@@ -1022,11 +1051,25 @@ fn read_response(request_id: &str, response: Option<Value>) -> Result<Vec<Event>
                 .unwrap_or_else(|error| vec![Event::Incompatible(error)]))
         }
         MCP_REQUEST_ID => read_mcp_status(response),
+        _ if request_id.starts_with(SIDE_QUESTION_REQUEST_PREFIX) => Ok(vec![Event::SideAnswer {
+            id: request_id[SIDE_QUESTION_REQUEST_PREFIX.len()..].to_string(),
+            answer: read_side_answer(response.as_ref()),
+        }]),
         // The other requests sent are interrupts, moves to the background, stops of tasks and
         // withdrawals, whose success needs no word, since `command_lifecycle` tells where each
         // message ends, and asks for the plan's usage, whose answer can hold an old
         // share with nothing to tell so
         _ => Ok(vec![]),
+    }
+}
+
+/// Claude's answer to a side question, which is null when Claude Code cancelled it.
+///
+/// Undocumented: [`crate::contract::a_side_question_is_answered_as_a_string`]
+fn read_side_answer(response: Option<&Value>) -> Result<String, String> {
+    match response.map(|response| &response["response"]) {
+        Some(Value::String(answer)) => Ok(answer.clone()),
+        _ => Err("Claude Code gave no answer".to_string()),
     }
 }
 
@@ -1387,6 +1430,9 @@ enum System {
         patch: TaskPatch,
     },
     TaskProgress,
+    /// Tells that Claude Code started a request of claudio's, like a side question, or retries its
+    /// call to the API.
+    ControlRequestProgress,
     /// Sent as a task ends, in the background or in the foreground.
     TaskNotification {
         task_id: String,

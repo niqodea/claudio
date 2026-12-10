@@ -28,8 +28,8 @@ use crate::work::{Call, End, Resulted, Work};
 use crate::style::{DONE_OR_ADDED, FAILED_OR_REMOVED, STRONG, SUBDUED, Style, YOURS};
 use crate::text::{Line, Row, Span, Text, Wrap};
 use crate::wording::{
-    CallMark, Hint, Notice, NoticeMark, PART, SessionEnd, answer_label, command_hint, part, parts,
-    reply_mark, session_end, summarized_reply_mark, user_line, user_marks, with_hint,
+    CallMark, Hint, Notice, NoticeMark, PART, SessionEnd, answer_label, command_hint,
+    labeled_reply_mark, part, parts, reply_mark, session_end, user_line, user_marks, with_hint,
 };
 
 /// The tools whose input carries a `description` of the call in Claude's words, which sums it up
@@ -82,8 +82,9 @@ pub struct Output {
     text_ended: bool,
     /// Whether pieces of the text block that runs arrived, which its end then repeats.
     has_streamed: bool,
-    /// Whether the text that shows is a narration, whose mark then says it is a summary.
-    is_narration: bool,
+    /// What the reply that shows is, when not Claude's own words in the conversation, which its
+    /// mark then says, like `summarized`.
+    reply_label: Option<&'static str>,
     /// The kinds of what Claude Code sends that claudio knows nothing of, and said so once.
     unknown_kinds: HashSet<(&'static str, String)>,
     status: Status,
@@ -95,6 +96,8 @@ pub struct Output {
     /// The lines of Claude Code's error output that wait for Claude to finish the text it
     /// writes.
     waiting_stderr: Vec<String>,
+    /// The side questions answered while Claude writes, each with its answer or why it has none.
+    waiting_side_answers: Vec<(String, Result<String, String>)>,
     /// The lines of the full view after the last line of Claude Code's error output, while it
     /// ends a block that the next line of it goes on.
     stderr_end: Option<usize>,
@@ -165,13 +168,14 @@ impl Output {
             pending_break: None,
             text_ended: false,
             has_streamed: false,
-            is_narration: false,
+            reply_label: None,
             unknown_kinds: HashSet::new(),
             status: Status::Idle,
             max_noisy_line_columns,
             max_table_columns,
             highlighter: Highlighter::new(max_table_columns.get(), prose_wrap),
             waiting_stderr: Vec::new(),
+            waiting_side_answers: Vec::new(),
             stderr_end: None,
         }
     }
@@ -387,9 +391,9 @@ impl Output {
     /// Shows a narration, which comes whole, and only as the API's summary of what Claude wrote.
     /// Being a block of its own, it starts with a mark, which says so.
     pub fn show_narration(&mut self, text: &str) {
-        self.is_narration = true;
+        self.reply_label = Some("summarized");
         self.show_text_end(text);
-        self.is_narration = false;
+        self.reply_label = None;
     }
 
     /// Ends the conversation, since Claude Code ended. The text Claude was writing ends where it
@@ -775,6 +779,40 @@ impl Output {
         }
     }
 
+    /// Shows a side question, `command` as the user ran it, and Claude's answer, or why it has
+    /// none. They wait until Claude finishes writing, as error output does, so Claude's
+    /// paragraphs stay whole.
+    pub fn show_side_answer(&mut self, command: &str, answer: Result<String, String>) {
+        if self.status == Status::Writing {
+            self.waiting_side_answers
+                .push((command.to_string(), answer));
+        } else {
+            self.push_side_answer(command, answer);
+        }
+    }
+
+    /// Adds a side question and its answer as a command and its reply, and leaves what Claude
+    /// does as it was, since the answer is no part of Claude's turn. The aside ends as a message
+    /// of the user's does, so what Claude writes next starts with its own mark, and never reads
+    /// as part of the answer.
+    fn push_side_answer(&mut self, command: &str, answer: Result<String, String>) {
+        let status = self.status.clone();
+        let has_streamed = std::mem::take(&mut self.has_streamed);
+        self.show_command(command);
+        match answer {
+            Ok(answer) => {
+                self.reply_label = Some("/btw");
+                self.show_text_end(&answer);
+                self.reply_label = None;
+            }
+            Err(why) => self.show_notice(Notice::new(NoticeMark::Error, why.as_str())),
+        }
+        self.has_streamed = has_streamed;
+        self.status = status;
+        self.pending_break = None;
+        self.position = Position::In(Section::Message);
+    }
+
     pub fn has_waiting_stderr(&self) -> bool {
         !self.waiting_stderr.is_empty()
     }
@@ -798,6 +836,9 @@ impl Output {
         if self.status == Status::Writing && status != Status::Writing {
             for line in std::mem::take(&mut self.waiting_stderr) {
                 self.push_stderr(&line);
+            }
+            for (command, answer) in std::mem::take(&mut self.waiting_side_answers) {
+                self.push_side_answer(&command, answer);
             }
         }
         self.status = status;
@@ -850,11 +891,7 @@ impl Output {
     }
 
     fn reply_mark(&self) -> Line {
-        if self.is_narration {
-            summarized_reply_mark()
-        } else {
-            reply_mark()
-        }
+        self.reply_label.map_or_else(reply_mark, labeled_reply_mark)
     }
 
     /// Adds a detail line, after the break that sets it apart, if one waits. A detail line is any
@@ -1156,6 +1193,42 @@ mod tests {
         );
         let output = Notice::new(NoticeMark::Error, "Claude Code's error output").quoting("Failed");
         assert_eq!(lines[5..], output.lines());
+    }
+
+    #[test]
+    fn a_side_answer_waits_for_the_text_claude_writes() {
+        let mut output = output_after_message();
+        output.show_text("One.\n\nTw");
+        output.show_side_answer("btw why?", Ok("Because.".to_string()));
+        output.show_text("o.\n");
+        output.show_text_end("");
+        let text: Vec<String> = output.take_lines().iter().map(Line::text).collect();
+        assert_eq!(text[1..4], ["One.", "", "Two."]);
+        assert_eq!(text[4..], ["›› /btw why?", "‹‹ /btw", "Because."]);
+    }
+
+    #[test]
+    fn what_claude_does_after_a_side_answer_starts_with_its_own_mark() {
+        let mut output = output_after_message();
+        output.show_side_answer("btw why?", Ok("Because.".to_string()));
+        output.take_lines();
+        let mut input = Map::new();
+        input.insert("command".to_string(), Value::String("ls".to_string()));
+        output.show_tool_use(&ToolUse {
+            id: "1".to_string(),
+            name: "Bash".to_string(),
+            input,
+            subagent: None,
+        });
+        assert_eq!(output.take_lines()[0], reply_mark());
+    }
+
+    #[test]
+    fn a_side_answer_leaves_what_claude_does_as_it_was() {
+        let mut output = output_after_message();
+        output.set_status(Status::Idle);
+        output.show_side_answer("btw why?", Ok("Because.".to_string()));
+        assert!(output.status == Status::Idle);
     }
 
     #[test]
@@ -1933,7 +2006,7 @@ mod tests {
         assert_eq!(
             output.take_lines(),
             [
-                summarized_reply_mark(),
+                labeled_reply_mark("summarized"),
                 Line::from("Running the tests."),
                 Line::default(),
                 reply_mark(),
@@ -1951,7 +2024,7 @@ mod tests {
         assert_eq!(
             output.take_lines(),
             [
-                summarized_reply_mark(),
+                labeled_reply_mark("summarized"),
                 Line::from("Running the tests."),
                 Line::default(),
                 reply_mark(),

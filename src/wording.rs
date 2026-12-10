@@ -69,7 +69,7 @@
 //!
 //! The types keep the grammar by construction:
 //!
-//! - `marks`, `reply_mark`, `summarized_reply_mark`, `user_line` and `answer_label` write the
+//! - `marks`, `reply_mark`, `labeled_reply_mark`, `user_line` and `answer_label` write the
 //!   marks of who speaks.
 //! - A call's line takes a `CallMark`, which gives no color.
 //! - A notice takes a `NoticeMark`, which only a `Notice` writes, and which gives the only color
@@ -279,13 +279,15 @@ pub fn reply_mark() -> Line {
     Line::from(claude_marks())
 }
 
-/// The marks in front of a narration, which the API sends only as a summary of what Claude
-/// wrote, on a row of their own, so the user knows they don't read Claude's exact words. The
-/// word goes on the mark's row rather than after the text, where Claude Code's interface puts
-/// ` · summarized`, so claudio's words stay off a line of words from elsewhere, as a `Notice`
-/// keeps them. It is dim, since it says something about the text, which is what the user reads.
-pub fn summarized_reply_mark() -> Line {
-    Line::from([claude_marks(), Span::new(" summarized", SUBDUED)])
+/// The marks in front of a reply that is not Claude's own words in the conversation, on a row of
+/// their own, with `label` saying what it is: `summarized` for a narration, which the API sends
+/// only as a summary of what Claude wrote, and `/btw` for the answer to a side question, which
+/// the conversation never holds. The word goes on the mark's row rather than after the text,
+/// where Claude Code's interface puts ` · summarized`, so claudio's words stay off a line of
+/// words from elsewhere, as a `Notice` keeps them. It is dim, since it says something about the
+/// text, which is what the user reads.
+pub fn labeled_reply_mark(label: &str) -> Line {
+    Line::from([claude_marks(), Span::new(format!(" {label}"), SUBDUED)])
 }
 
 /// The question in front of an answer.

@@ -305,6 +305,29 @@ impl Shared {
         });
     }
 
+    /// Tells the user that Claude Code sent a request that claudio refuses, the request
+    /// `subtype` carried by `line`, and hands the refusal to the main thread with `forward`.
+    fn note_unsupported(
+        &mut self,
+        request_id: String,
+        subtype: String,
+        line: &str,
+        forward: &dyn Fn(Input),
+    ) {
+        self.output.show_unknown("request", &subtype, line);
+        forward(Input::Unsupported {
+            request_id,
+            subtype,
+        });
+    }
+
+    /// Shows the side question `id` with Claude's answer, or why it has none.
+    fn note_side_answer(&mut self, id: &str, answer: Result<String, String>) {
+        if let Some(command) = self.take_command(id) {
+            self.output.show_side_answer(&command, answer);
+        }
+    }
+
     /// Takes the command `id` out of those Claude Code has yet to take up, and gives it, when it
     /// is there.
     fn take_command(&mut self, id: &str) -> Option<String> {
@@ -499,18 +522,12 @@ impl Shared {
             Event::Ask(ask) => forward(Input::Ask(ask)),
             Event::Withdrawn(request_id) => forward(Input::Withdrawn(request_id)),
             Event::Incompatible(error) => forward(Input::Incompatible(error)),
+            Event::SideAnswer { id, answer } => self.note_side_answer(&id, answer),
             Event::Unsupported {
                 request_id,
                 subtype,
                 line,
-            } => {
-                // claudio refuses this control request, so tell the user that Claude Code sent it
-                self.output.show_unknown("request", &subtype, &line);
-                forward(Input::Unsupported {
-                    request_id,
-                    subtype,
-                });
-            }
+            } => self.note_unsupported(request_id, subtype, &line, forward),
         }
     }
 

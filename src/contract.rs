@@ -104,7 +104,7 @@ impl Setup {
 }
 
 /// The checks, by setup.
-pub const CHECKS: [Check; 32] = [
+pub const CHECKS: [Check; 33] = [
     Check {
         name: "the sign-in status tells when it ends",
         setup: Setup::Live(the_sign_in_status_tells_when_it_ends),
@@ -180,6 +180,10 @@ pub const CHECKS: [Check; 32] = [
     Check {
         name: "a stop of a task that ended succeeds",
         setup: Setup::Hermetic(a_stop_of_a_task_that_ended_succeeds),
+    },
+    Check {
+        name: "a side question is answered as a string",
+        setup: Setup::Hermetic(a_side_question_is_answered_as_a_string),
     },
     Check {
         name: "session state comes with its variable",
@@ -1448,6 +1452,33 @@ pub(crate) fn a_stop_of_a_task_that_ended_succeeds(fake: &Hermetic) -> Result<()
     match reply {
         Some(reply) if reply["subtype"] == "success" => Ok(()),
         reply => Err(format!("the stop got {reply:?}")),
+    }
+}
+
+/// Seen with Claude Code: a side question, which the SDK sends as `askSideQuestion` but its
+/// types leave out, succeeds with Claude's answer as `response`, a string.
+pub(crate) fn a_side_question_is_answered_as_a_string(fake: &Hermetic) -> Result<(), String> {
+    let lines = fake.run(|run| {
+        run.send_message("Reply ok")?;
+        run.read_until(is_turn_end)?;
+        run.send(&protocol::Command::SideQuestion {
+            id: "claudio-check",
+            question: "Reply ok",
+        })?;
+        run.read_until(|line| {
+            line["type"] == "control_response"
+                && line["response"]["request_id"] == "btw-claudio-check"
+        })
+    })?;
+    let reply = (lines.iter().rev())
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .find(|line| line["response"]["request_id"] == "btw-claudio-check")
+        .map(|line| line["response"].clone());
+    match reply {
+        Some(reply) if reply["subtype"] == "success" && reply["response"]["response"] == "ok" => {
+            Ok(())
+        }
+        reply => Err(format!("the side question got {reply:?}")),
     }
 }
 

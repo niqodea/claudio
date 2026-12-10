@@ -275,7 +275,12 @@ impl<'a> Conversation<'a> {
         }
         let id = Uuid::new_v4().to_string();
         lock(&self.session.shared).queue_command(&id, command);
-        self.send(&Command::Run { id: &id, command })
+        // Claude Code refuses `/btw` in `claude -p`, but answers its control request,
+        // `side_question`, at once, during a turn too
+        match command.strip_prefix("btw ") {
+            Some(question) => self.send(&Command::SideQuestion { id: &id, question }),
+            None => self.send(&Command::Run { id: &id, command }),
+        }
     }
 
     /// Clears the context now, or once no task runs in the background, as `Shared::hold_clear`

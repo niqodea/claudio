@@ -238,7 +238,7 @@ const BOX_ROWS: usize = 3;
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn each_narrower_screen_moves_the_live_rows_up_a_row_until_one_leaves_a_copy() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 62, 14);
         session.fill_screen();
         let above = session.rows_above_label();
@@ -265,7 +265,7 @@ fn each_narrower_screen_moves_the_live_rows_up_a_row_until_one_leaves_a_copy() {
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn one_narrower_screen_moves_the_live_rows_up_by_the_rows_the_label_row_wraps_onto() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 62, 14);
         session.fill_screen();
         let above = session.rows_above_label();
@@ -281,7 +281,7 @@ fn one_narrower_screen_moves_the_live_rows_up_by_the_rows_the_label_row_wraps_on
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn claudes_next_lines_move_the_live_rows_back_down() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 62, 14);
         session.fill_screen();
         let above = session.rows_above_label();
@@ -301,7 +301,7 @@ fn claudes_next_lines_move_the_live_rows_back_down() {
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_shorter_screen_gives_up_the_empty_rows_first() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 62, 14);
         session.fill_screen();
         let above = session.rows_above_label();
@@ -322,7 +322,7 @@ fn a_shorter_screen_gives_up_the_empty_rows_first() {
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_wider_screen_with_a_scrollback_leaves_the_live_rows_where_they_are() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 62, 14);
         session.fill_screen();
         for step in 1..=3 {
@@ -340,7 +340,7 @@ fn a_wider_screen_with_a_scrollback_leaves_the_live_rows_where_they_are() {
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_taller_screen_takes_its_rows_from_the_scrollback() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 62, 14);
         session.fill_screen();
         for step in 1..=3 {
@@ -358,7 +358,7 @@ fn a_taller_screen_takes_its_rows_from_the_scrollback() {
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_wider_screen_with_an_empty_scrollback_moves_the_live_rows_up() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 30, 30);
         session.send_message("message 1");
         session.wait_for_reply_on_a_narrow_screen("message 1");
@@ -376,7 +376,7 @@ fn a_wider_screen_with_an_empty_scrollback_moves_the_live_rows_up() {
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_taller_screen_adds_empty_rows_once_the_scrollback_runs_out() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 30, 30);
         session.send_message("message 1");
         session.wait_for_reply_on_a_narrow_screen("message 1");
@@ -397,7 +397,7 @@ fn a_taller_screen_adds_empty_rows_once_the_scrollback_runs_out() {
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn narrower_screens_heard_together_act_as_one() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 62, 14);
         session.fill_screen();
         let above = session.rows_above_label();
@@ -413,7 +413,7 @@ fn narrower_screens_heard_together_act_as_one() {
 #[test]
 #[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_full_row_of_the_box_wraps_as_the_label_row_does() {
-    for start in common::terminals_whose_backspace_climbs() {
+    for start in common::terminals_with_the_resize_properties() {
         let session = Session::start(start, 62, 14);
         session.fill_screen();
         let above = session.rows_above_label();

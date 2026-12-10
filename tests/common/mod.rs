@@ -144,7 +144,7 @@ pub fn terminals() -> Vec<Start> {
 /// How to start each terminal with the five properties that `tests/resize.rs` lists, which its
 /// tests of the resize rules rely on: only tmux. Alacritty's backspace stops at a row's start, and
 /// Ghostty's climbs, yet Ghostty 1.4.0's engine fails 8 of those tests.
-pub fn terminals_whose_backspace_climbs() -> Vec<Start> {
+pub fn terminals_with_the_resize_properties() -> Vec<Start> {
     vec![
         #[cfg(feature = "tmux")]
         |width, height, program| Box::new(tmux::Tmux::start(width, height, program)),

@@ -9,10 +9,6 @@ use std::path::Path;
 
 use common::{Start, Terminal, quote};
 
-/// How long the pane waits before it starts claudio, so the keys typed meanwhile wait in the
-/// terminal's input queue.
-const START_DELAY: &str = "1";
-
 /// What the pane writes once the terminal's echo is off.
 const ECHO_OFF: &str = "echo off";
 
@@ -28,6 +24,7 @@ fn keys_typed_before_claudio_starts_reach_the_box() {
                 terminal.screen().contains(ECHO_OFF)
             });
             terminal.type_text("typed ahead");
+            fs::write(session.dir.path().join(GO), "").expect("the file that starts claudio");
             terminal.wait_until(
                 &format!("with {prose_wrap}, the keys show in the box"),
                 &mut || terminal.screen().contains("typed ahead"),
@@ -36,11 +33,15 @@ fn keys_typed_before_claudio_starts_reach_the_box() {
     }
 }
 
-/// claudio, with the fake Claude Code and `config`, in a terminal of its own, started after
-/// `START_DELAY` seconds with the terminal's echo off, so only claudio shows what is typed.
+/// The file whose creation starts claudio, once the test typed, so the keys wait in the
+/// terminal's input queue however long the terminal takes to pass them on.
+const GO: &str = "go";
+
+/// claudio, with the fake Claude Code and `config`, in a terminal of its own, started once `GO`
+/// exists, with the terminal's echo off, so only claudio shows what is typed.
 struct Session {
     terminal: Box<dyn Terminal>,
-    _dir: tempfile::TempDir,
+    dir: tempfile::TempDir,
 }
 
 impl Session {
@@ -50,8 +51,9 @@ impl Session {
         fs::create_dir_all(config_dir.join("claudio")).expect("the config directory");
         fs::write(config_dir.join("claudio/config.toml"), config).expect("the config file");
         let program = format!(
-            "stty -echo; echo {ECHO_OFF:?}; sleep {START_DELAY}; exec env TMPDIR={} XDG_CONFIG_HOME={} \
-             CLAUDE_CONFIG_DIR={} CLAUDIO_CLAUDE={} {}",
+            "stty -echo; echo {ECHO_OFF:?}; while [ ! -e {} ]; do sleep 0.01; done; \
+             exec env TMPDIR={} XDG_CONFIG_HOME={} CLAUDE_CONFIG_DIR={} CLAUDIO_CLAUDE={} {}",
+            quote(&dir.path().join(GO)),
             quote(dir.path()),
             quote(&config_dir),
             quote(&config_dir),
@@ -60,7 +62,7 @@ impl Session {
         );
         Session {
             terminal: start(80, 24, &program),
-            _dir: dir,
+            dir,
         }
     }
 }

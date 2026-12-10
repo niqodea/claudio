@@ -110,7 +110,7 @@ fn a_shrink_while_a_reply_is_on_its_way_loses_nothing_and_leaves_nothing() {
         session.send_message("message 3");
         session.wait_for_reply_to("message 3");
 
-        let history = session.terminal.history();
+        let history = session.history();
         let labels = history.lines().filter(|line| is_label_row(line)).count();
         assert_eq!(labels, 1, "copies of the label row stayed:\n{history}");
     }
@@ -155,7 +155,7 @@ fn a_shrink_below_the_unfinished_line_leaves_one_copy_of_its_start() {
         session.send_message("message 2");
         session.wait_for_reply_to("message 2");
 
-        let history = session.terminal.history();
+        let history = session.history();
         let whole = format!("{start}{LONG_LINE_END}");
         let lines: Vec<&str> = history.lines().map(str::trim).collect();
         let wholes = lines.iter().filter(|line| **line == whole).count();
@@ -187,7 +187,7 @@ fn a_shrink_below_the_unfinished_line_leaves_one_copy_of_its_start() {
 fn a_narrower_screen_leaves_a_copy_of_the_label_row_exactly_where_claudio_warns_of_it() {
     for start in common::terminals() {
         let session = Session::start(start, 62, 14);
-        let warned = session.terminal.history().contains(STRAY_WARNING);
+        let warned = session.history().contains(STRAY_WARNING);
         session.fill_screen();
         // A draft keeps the cursor off the box's first column: WezTerm moves a cursor in that
         // column up a row on a narrower screen, as if its row continued the one above
@@ -197,7 +197,7 @@ fn a_narrower_screen_leaves_a_copy_of_the_label_row_exactly_where_claudio_warns_
         session.resize(50, 14);
         // Count rows, not lines: a copy of the label row may wrap into the next row, and the two
         // would read as one line
-        let rows = session.terminal.scrollback() + &session.terminal.screen();
+        let rows = session.scrollback() + &session.screen();
         let labels = rows.lines().filter(|line| is_label_row(line)).count();
         assert_eq!(
             labels > 1,
@@ -511,29 +511,43 @@ impl Session {
         self.terminal.height() - self.label_row() - 1 - BOX_ROWS
     }
 
+    /// The screen's rows, once the terminal drew all that claudio wrote, as every read for a
+    /// check is, so no check reads a screen the terminal is still drawing.
+    fn screen(&self) -> String {
+        self.wait_until_settled();
+        self.terminal.screen()
+    }
+
+    /// The scrollback's rows, once the terminal drew all that claudio wrote.
+    fn scrollback(&self) -> String {
+        self.wait_until_settled();
+        self.terminal.scrollback()
+    }
+
+    /// The scrollback and the screen, once the terminal drew all that claudio wrote.
+    fn history(&self) -> String {
+        self.wait_until_settled();
+        self.terminal.history()
+    }
+
     /// The row of the screen, from 0, that the label row is on.
     fn label_row(&self) -> usize {
-        (self.terminal.screen().lines())
+        (self.screen().lines())
             .position(is_label_row)
             .expect("the label row is on screen")
     }
 
     /// The copies of the label row in the scrollback, above the screen.
     fn label_copies(&self) -> usize {
-        self.terminal
-            .scrollback()
-            .lines()
+        (self.scrollback().lines())
             .filter(|line| is_label_row(line))
             .count()
     }
 
     /// The rows in the scrollback, above the screen.
     fn scrollback_rows(&self) -> usize {
+        self.wait_until_settled();
         self.terminal.scrollback_rows()
-    }
-
-    fn cursor_row(&self) -> usize {
-        self.terminal.cursor_row()
     }
 
     /// Waits until the terminal drew all that claudio wrote, as far as the step that came before
@@ -549,7 +563,7 @@ impl Session {
                 });
             return;
         }
-        let look = || (self.terminal.screen(), self.cursor_row());
+        let look = || (self.terminal.screen(), self.terminal.cursor_row());
         let mut last = look();
         self.terminal.wait_until("the screen settles", &mut || {
             thread::sleep(Duration::from_millis(100));
@@ -647,7 +661,7 @@ impl Drop for Session {
             return;
         }
         let expected = self.expected.borrow();
-        let history = self.terminal.history();
+        let history = self.history();
         let shown: Vec<&str> = (history.lines().map(str::trim))
             .filter(|line| expected.iter().any(|text| text == line))
             .collect();

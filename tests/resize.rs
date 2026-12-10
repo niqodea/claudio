@@ -438,13 +438,14 @@ impl Session {
         make_pipe(&gate);
         fs::create_dir(dir.path().join("config")).expect("the config directory");
         let program = format!(
-            "env CLAUDIO_CLAUDE={} FAKE_GATE={} XDG_CONFIG_HOME={} {} {} {} {}",
+            "env CLAUDIO_CLAUDE={} FAKE_GATE={} XDG_CONFIG_HOME={} {} {} {} {} {}",
             quote(&binary("fake-claude")),
             quote(&gate),
             quote(&dir.path().join("config")),
             quote(&binary("pty-relay")),
             quote(&commands),
             quote(&dir.path().join("output")),
+            quote(&dir.path().join("passed")),
             quote(&binary("claudio")),
         );
         let session = Session {
@@ -549,10 +550,19 @@ impl Session {
         self.terminal.cursor_row()
     }
 
-    /// Waits until the screen and the cursor stay the same over two looks, so the terminal has
-    /// drawn all that claudio wrote. This is a wait-and-check, the one that the tests that
-    /// `cargo test` runs still have, as no terminal tells when it drew all it was given.
+    /// Waits until the terminal drew all that claudio wrote, as far as the step that came before
+    /// it waited for: claudio is between frames, and the terminal took every byte that
+    /// `pty-relay` passed on. tmux cannot tell what it took, so there the screen and the cursor
+    /// have to stay the same over two looks 100 ms apart instead, a wait-and-check.
     fn wait_until_settled(&self) {
+        if self.terminal.drawn_bytes().is_some() {
+            self.terminal
+                .wait_until("the terminal draws all claudio wrote", &mut || {
+                    let passed = self.passed();
+                    !is_in_a_frame(&passed) && self.terminal.drawn_bytes() == Some(passed.len())
+                });
+            return;
+        }
         let look = || (self.terminal.screen(), self.cursor_row());
         let mut last = look();
         self.terminal.wait_until("the screen settles", &mut || {
@@ -564,9 +574,14 @@ impl Session {
         });
     }
 
-    /// Types `text` into the box, without sending it.
+    /// Types `text` into the box, without sending it, and waits until claudio drew it, on as many
+    /// rows of the box as it wraps onto.
     fn type_text(&self, text: &str) {
         self.terminal.type_text(text);
+        self.terminal
+            .wait_until(&format!("the box shows {text:?}"), &mut || {
+                self.terminal.screen().replace('\n', "").contains(text)
+            });
         self.wait_until_settled();
     }
 
@@ -610,12 +625,32 @@ impl Session {
         Some(after[after.find(end)?..].to_string())
     }
 
+    /// What `pty-relay` passed on to the terminal of all that claudio wrote.
+    fn passed(&self) -> Vec<u8> {
+        fs::read(self.dir.path().join("passed")).unwrap_or_default()
+    }
+
     /// All that claudio wrote, whether `pty-relay` held it or passed it on.
     fn output(&self) -> String {
         fs::read(self.dir.path().join("output")).map_or_else(
             |_| String::new(),
             |bytes| String::from_utf8_lossy(&bytes).into_owned(),
         )
+    }
+}
+
+/// Whether `output` ends inside a frame, which claudio begins with `ESC [?2026h` and ends with
+/// `ESC [?2026l`, so the rest of the frame is still on its way.
+fn is_in_a_frame(output: &[u8]) -> bool {
+    let last = |mark: &[u8]| {
+        output
+            .windows(mark.len())
+            .rposition(|window| window == mark)
+    };
+    match (last(b"\x1b[?2026h"), last(b"\x1b[?2026l")) {
+        (Some(begin), Some(end)) => begin > end,
+        (Some(_), None) => true,
+        (None, _) => false,
     }
 }
 

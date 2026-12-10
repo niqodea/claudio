@@ -10,9 +10,10 @@
 //! The program keeps the size it has until `resize`, whatever the terminal does meanwhile, so a
 //! test can resize the terminal while output is held, as happens when output is on its way.
 //! All the program's output also goes to a log file, held or not, so a test can wait for what the
-//! program wrote, whatever reached the terminal.
+//! program wrote, whatever reached the terminal. What reaches the terminal goes to a second log,
+//! once passed on, so a test that counts what the terminal took can tell when it took it all.
 //!
-//! Usage: `pty-relay <commands> <output-log> <program> [arguments]`
+//! Usage: `pty-relay <commands> <output-log> <passed-log> <program> [arguments]`
 
 use std::env;
 use std::ffi::CString;
@@ -27,21 +28,21 @@ use termina::{PlatformTerminal, Terminal};
 
 fn main() {
     let arguments: Vec<String> = env::args().skip(1).collect();
-    let [commands, output_log, program @ ..] = arguments.as_slice() else {
-        eprintln!("usage: pty-relay <commands> <output-log> <program> [arguments]");
+    let [commands, output_log, passed_log, program @ ..] = arguments.as_slice() else {
+        eprintln!("usage: pty-relay <commands> <output-log> <passed-log> <program> [arguments]");
         process::exit(2);
     };
     if program.is_empty() {
-        eprintln!("usage: pty-relay <commands> <output-log> <program> [arguments]");
+        eprintln!("usage: pty-relay <commands> <output-log> <passed-log> <program> [arguments]");
         process::exit(2);
     }
-    if let Err(error) = relay(commands, output_log, program) {
+    if let Err(error) = relay(commands, output_log, passed_log, program) {
         eprintln!("pty-relay: {error}");
         process::exit(1);
     }
 }
 
-fn relay(commands: &str, output_log: &str, program: &[String]) -> io::Result<()> {
+fn relay(commands: &str, output_log: &str, passed_log: &str, program: &[String]) -> io::Result<()> {
     let mut size = window_size(libc::STDIN_FILENO)?;
     let mut controller: RawFd = -1;
     // SAFETY: forkpty writes the controller's descriptor and reads the size given, both valid
@@ -69,6 +70,7 @@ fn relay(commands: &str, output_log: &str, program: &[String]) -> io::Result<()>
         .custom_flags(libc::O_NONBLOCK)
         .open(commands)?;
     let mut output_log = File::create(output_log)?;
+    let mut passed_log = File::create(passed_log)?;
     // SAFETY: forkpty gave the descriptor, which only this File owns from here
     let mut program_side = unsafe { File::from_raw_fd(controller) };
     let mut stdout = io::stdout();
@@ -105,6 +107,7 @@ fn relay(commands: &str, output_log: &str, program: &[String]) -> io::Result<()>
             } else {
                 stdout.write_all(output)?;
                 stdout.flush()?;
+                passed_log.write_all(output)?;
             }
             output_log.write_all(output)?;
         }
@@ -116,8 +119,10 @@ fn relay(commands: &str, output_log: &str, program: &[String]) -> io::Result<()>
                 match &command[..end] {
                     b"hold" => held = Some(held.take().unwrap_or_default()),
                     b"release" => {
-                        stdout.write_all(&held.take().unwrap_or_default())?;
+                        let held = held.take().unwrap_or_default();
+                        stdout.write_all(&held)?;
                         stdout.flush()?;
+                        passed_log.write_all(&held)?;
                     }
                     b"resize" => {
                         let size = window_size(libc::STDIN_FILENO)?;

@@ -5,6 +5,7 @@
 
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread;
 use std::time::Duration;
@@ -16,7 +17,8 @@ use super::{Key, Terminal};
 
 /// A terminal's engine: what it does with the program's output, and what it shows.
 pub trait Engine: Send {
-    /// Takes what the program wrote, and writes what the terminal answers to the program.
+    /// Takes what the program wrote, and writes what the terminal answers to the program. The
+    /// engine has drawn it once this returns.
     fn advance(&mut self, bytes: &[u8]);
     /// Wraps the rows again for a screen `width` columns wide and `height` rows high.
     fn resize(&mut self, width: u16, height: u16);
@@ -36,6 +38,8 @@ pub type MakeEngine = fn(u16, u16, File) -> Box<dyn Engine>;
 pub struct Emulated {
     name: &'static str,
     engine: Arc<Mutex<Box<dyn Engine>>>,
+    /// How many bytes of the program's output the engine took.
+    drawn: Arc<AtomicUsize>,
     /// The pseudo-terminal, with the program in it, none once closed.
     pty: Mutex<Option<Pty>>,
     writer: File,
@@ -68,12 +72,17 @@ impl Emulated {
         let answers = writer.try_clone().expect("the answers' writer");
         let engine = Arc::new(Mutex::new(make_engine(width, height, answers)));
         let reader_engine = Arc::clone(&engine);
+        let drawn = Arc::new(AtomicUsize::new(0));
+        let reader_drawn = Arc::clone(&drawn);
         thread::spawn(move || {
             let mut buffer = [0; 4096];
             loop {
                 match reader.read(&mut buffer) {
                     Ok(0) => return,
-                    Ok(read) => lock(&reader_engine).advance(&buffer[..read]),
+                    Ok(read) => {
+                        lock(&reader_engine).advance(&buffer[..read]);
+                        reader_drawn.fetch_add(read, Ordering::SeqCst);
+                    }
                     Err(error) if error.kind() == ErrorKind::WouldBlock => {
                         thread::sleep(Duration::from_millis(2));
                     }
@@ -85,6 +94,7 @@ impl Emulated {
         Emulated {
             name,
             engine,
+            drawn,
             pty: Mutex::new(Some(pty)),
             writer,
             pid,
@@ -164,6 +174,10 @@ impl Terminal for Emulated {
 
     fn cursor_row(&self) -> usize {
         lock(&self.engine).cursor_row()
+    }
+
+    fn drawn_bytes(&self) -> Option<usize> {
+        Some(self.drawn.load(Ordering::SeqCst))
     }
 
     fn pid(&self) -> libc::pid_t {

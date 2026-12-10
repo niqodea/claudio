@@ -66,6 +66,11 @@ pub trait Terminal {
     fn height(&self) -> usize;
     /// The cursor's row on the screen, from 0.
     fn cursor_row(&self) -> usize;
+    /// How many bytes of the program's output the terminal has drawn, for a terminal that can tell,
+    /// none for one that cannot, like tmux.
+    fn drawn_bytes(&self) -> Option<usize> {
+        None
+    }
     /// The process id of the program the terminal runs.
     fn pid(&self) -> libc::pid_t;
     /// The signal that ended the program, once it ended, none while it runs or when it exited.

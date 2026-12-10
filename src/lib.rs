@@ -502,10 +502,15 @@ impl Shared {
             Event::Unsupported {
                 request_id,
                 subtype,
-            } => forward(Input::Unsupported {
-                request_id,
-                subtype,
-            }),
+                line,
+            } => {
+                // claudio refuses this control request, so tell the user that Claude Code sent it
+                self.output.show_unknown("request", &subtype, &line);
+                forward(Input::Unsupported {
+                    request_id,
+                    subtype,
+                });
+            }
         }
     }
 

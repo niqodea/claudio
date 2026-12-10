@@ -166,6 +166,8 @@ pub enum Event {
     Unsupported {
         request_id: String,
         subtype: String,
+        /// The request, for the full view.
+        line: String,
     },
 }
 
@@ -1157,6 +1159,7 @@ pub(crate) fn read_request(request_id: String, request: Value) -> Result<Event, 
         return Ok(Event::Unsupported {
             request_id,
             subtype,
+            line: request.to_string(),
         });
     }
     let request: CanUseTool = serde_json::from_value(request)

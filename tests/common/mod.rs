@@ -142,13 +142,15 @@ pub fn terminals() -> Vec<Start> {
 }
 
 /// How to start each terminal with the five properties that `tests/resize.rs` lists, which its
-/// tests of the resize rules rely on: only tmux. Alacritty's backspace stops at a row's start, and
-/// Ghostty's climbs, yet Ghostty 1.4.0's engine fails 8 of those tests.
+/// tests of the resize rules rely on. It fails without one, so a test that runs anyway, as with
+/// `--include-ignored`, fails rather than passes having checked nothing.
 pub fn terminals_with_the_resize_properties() -> Vec<Start> {
-    vec![
+    let terminals: Vec<Start> = vec![
         #[cfg(feature = "tmux")]
         |width, height, program| Box::new(tmux::Tmux::start(width, height, program)),
-    ]
+    ];
+    assert!(!terminals.is_empty(), "the test needs --features tmux");
+    terminals
 }
 
 /// `path` quoted for the shell that the terminal runs the program with.

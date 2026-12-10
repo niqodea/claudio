@@ -48,20 +48,22 @@ Most need nothing, and give the same result everywhere:
 | Kind | Where | Needs | Runs with |
 | --- | --- | --- | --- |
 | unit | `#[test]` in `src` | nothing | `cargo test` |
-| integration | `tests/fake_claude.rs` and `tests/run_claude_code.rs` | claudio and the fake Claude Code, which Cargo builds | `cargo test` |
+| integration | `tests/run_claude_code.rs` | claudio and the fake Claude Code, which Cargo builds | `cargo test` |
 | in a terminal | the other files of `tests` | Alacritty's engine, which Cargo builds | `cargo test` |
 | against Vim | the comparison of the vi keys in `src/vi.rs` | Vim 9.1.1780 or later | `cargo test --features vim` |
-| contract | `src/contract.rs` | the Claude Code that claudio runs | `claudio claude check` |
+| contract | `src/contract.rs`, run by `tests/fake_claude.rs` against the fake | the Claude Code that claudio runs, or the fake | `claudio claude check`, or `cargo test --features contract` for the fake |
 
 A test goes in the first kind of the table that can fail on what it checks, as the book advises the smallest test that will do.
 A test in a terminal checks only what a terminal alone shows, like a resize, keys typed before claudio starts, or a signal.
 It runs in Alacritty's engine, `alacritty_terminal`, which the test feeds what claudio writes, with no window, as [Microsoft's tui-test](https://github.com/microsoft/tui-test) runs apps by default.
 Since terminals differ in how they rewrap the screen as it resizes, a feature adds each other terminal, `tmux`, `wezterm`, `kitty` and `ghostty`, and the tests that hold only in tmux are ignored without it.
+The contract checks wait seconds on purpose, as one proves that Claude Code does not exit, so they stay out of `cargo test`.
+Run them against the fake whenever you change `src/contract.rs`, `src/fake_api.rs` or `src/bin/fake-claude.rs`, so the fake keeps doing what the real Claude Code does, which the other tests rely on.
 A bug that only a larger kind seems able to catch is a sign that the fix is not yet where the cause is: logic that a key reaches belongs in a unit test of the code that holds the state.
 
 `./install-test-deps` installs tmux, kitty, Vim and Ghostty's engine into `test-deps`, which git ignores.
 It builds Vim and Ghostty's engine from source, which needs a C compiler and ncurses.
-Then run every test but the contract checks with those programs first on `PATH`:
+Then run every test but the contract checks against the real Claude Code, with those programs first on `PATH`:
 
 ```sh
 ./install-test-deps

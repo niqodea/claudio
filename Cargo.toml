@@ -46,11 +46,18 @@ alacritty_terminal = "0.26"
 # The tests that run a program from outside the repository, or a terminal's engine, one feature
 # for each, so `cargo test` needs nothing installed
 [features]
+contract = []
 ghostty = []
 kitty = []
 tmux = []
 vim = []
 wezterm = ["dep:wezterm-term"]
+
+# The contract checks against the fake Claude Code, which wait seconds on purpose, so they run
+# only with their feature
+[[test]]
+name = "fake_claude"
+required-features = ["contract"]
 
 [lints.clippy]
 pedantic = "warn"

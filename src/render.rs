@@ -792,9 +792,9 @@ impl Output {
     }
 
     /// Adds a side question and its answer as a command and its reply, and leaves what Claude
-    /// does as it was, since the answer is no part of Claude's turn. The aside ends as a message
-    /// of the user's does, so what Claude writes next starts with its own mark, and never reads
-    /// as part of the answer.
+    /// does as it was, since the answer is no part of Claude's turn. It then clears the pending
+    /// break and the position, as after a user's message, so what Claude writes next starts with
+    /// its own mark, and never reads as part of the answer.
     fn push_side_answer(&mut self, command: &str, answer: Result<String, String>) {
         let status = self.status.clone();
         let has_streamed = std::mem::take(&mut self.has_streamed);

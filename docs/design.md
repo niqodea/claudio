@@ -11,12 +11,13 @@ A decision about one part of the code is in a comment on that code, and how to u
 
 ## What claudio takes on
 
-claudio takes on what Claude Code offers in `claude -p`, and nothing else: each command the session lists runs through `:`, and each control request a client can send has a way to send it.
-What only the interactive Claude Code does, with no request behind it, like `/theme` or vim mode, stays there, and `claudio claude run --resume <id>` opens the same session in it.
-So whether claudio supports something is not a judgment: Claude Code's protocol settles it, the same for every user.
+claudio takes on only what Claude Code offers in `claude -p`, as a command the session lists or as a control request.
+Of that, claudio adds a feature only once its absence gets in the way of real use, never because Claude Code offers it.
+What Claude Code does only in its own interface, like `/theme` or vim mode, stays there, and `claudio claude run --resume <id>` opens the same session in it.
 - Ref: <https://github.com/agentclientprotocol/claude-agent-acp>, the adapter that runs Claude Code in Zed, which offers the commands Claude Code lists save those that `terminal_slash_commands` names as bound to Claude Code's own terminal (`src/claude-code-commands.ts`), and switches the permission mode with a control request (`src/session-mode.ts`)
 claudio also takes on what the conversation would otherwise hide, like a compaction of the context.
-claudio prefers one general mechanism to a special case: `:` sends any command to Claude Code as written, the answer shows as any reply does, and a control request that Claude Code refuses as a command, like `/rewind`, takes that command's name.
+claudio prefers one general mechanism to a special case: `:` sends any command to Claude Code as written, and the answer shows as any reply does.
+A control request behind a command that Claude Code refuses in `claude -p`, like `/rewind`, goes by that command's name.
 
 So claudio leaves these out on purpose:
 

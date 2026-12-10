@@ -98,6 +98,7 @@ fn main() {
         held: None,
         slow: None,
         behind_call: Vec::new(),
+        held_order: None,
     };
     for line in io::stdin().lock().lines().map_while(Result::ok) {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
@@ -136,6 +137,9 @@ struct Fake {
     slow: Option<(SlowQueue, JoinHandle<()>)>,
     /// The ids of the messages that wait behind a call in the foreground, until it moves.
     behind_call: Vec<String>,
+    /// What the fake sends of [`contract::ordered`] once the command arrives, while the call of
+    /// [`contract::ORDER_MESSAGE`] runs.
+    held_order: Option<Vec<String>>,
 }
 
 /// The messages that wait for the slow reply's turn to end, none once it ended.
@@ -198,6 +202,9 @@ impl Fake {
             return;
         }
         self.note_answer(message);
+        if message["type"] == "user" && self.wait_for_order(message) {
+            return;
+        }
         if message["type"] != "user" || self.queue(message) || self.wait_behind_call(message) {
             return;
         }
@@ -236,6 +243,7 @@ impl Fake {
                 return self.send_turn(&contract::slow_permission_check());
             }
             contract::NARRATION_MESSAGE => return self.send_turn(&contract::narration()),
+            contract::ORDER_MESSAGE => return self.start_order(),
             contract::BACKGROUND_TASK_MESSAGE => {
                 return self.send_task(&contract::background_task("completed"), 4);
             }
@@ -277,6 +285,8 @@ impl Fake {
             for line in lines {
                 send(&line.to_string());
             }
+            let id = message["uuid"].as_str().unwrap_or_default();
+            send(&contract::lifecycle(id, "completed"));
             return self.state("idle");
         }
         let delay = env::var("FAKE_DELAY")
@@ -343,6 +353,30 @@ impl Fake {
             "session_id": self.session_id(),
         });
         send(&suggestion.to_string());
+    }
+
+    /// Calls the tool of [`contract::ORDER_MESSAGE`], which runs until the message and the
+    /// command of the check of order arrive.
+    fn start_order(&mut self) {
+        let mut lines = contract::ordered();
+        self.held_order = Some(lines.split_off(3));
+        send(&lines[2]);
+    }
+
+    /// Holds what arrives while the call of [`contract::ORDER_MESSAGE`] runs, and once the
+    /// command arrives, sends what [`contract::ordered`] has after the call. Gives whether it
+    /// held what arrived.
+    fn wait_for_order(&mut self, message: &Value) -> bool {
+        if self.held_order.is_none() {
+            return false;
+        }
+        if message["uuid"] == contract::COMMAND_ID {
+            for line in self.held_order.take().unwrap_or_default() {
+                send(&line);
+            }
+            self.state("idle");
+        }
+        true
     }
 
     /// Puts the message in the queue while the slow reply holds its turn, and gives whether it

@@ -82,9 +82,11 @@ pub struct Output {
     text_ended: bool,
     /// Whether pieces of the text block that runs arrived, which its end then repeats.
     has_streamed: bool,
-    /// What the reply that shows is, when not Claude's own words in the conversation, which its
-    /// mark then says, like `summarized`.
-    reply_label: Option<&'static str>,
+    /// What the reply that shows answers, when not a message of the user's, which its mark says:
+    /// the command that runs, like `:model`, from its start until Claude Code finishes what the
+    /// user sent or a message of the user's shows. A narration or a side answer sets its own
+    /// label while it shows, like `summarized`, and then restores the label that was there before.
+    reply_label: Option<String>,
     /// The kinds of what Claude Code sends that claudio knows nothing of, and said so once.
     unknown_kinds: HashSet<(&'static str, String)>,
     status: Status,
@@ -254,6 +256,8 @@ impl Output {
     /// Shows the message the user sends, after all that Claude wrote before it, so the
     /// conversation reads in the order Claude sees it.
     pub fn show_message(&mut self, text: &str) {
+        // Claude's reply answers the message now, rather than a command that ran
+        self.reply_label = None;
         // A message follows the line before it, and starts what the reply mark then introduces
         self.pending_break = None;
         // Each message starts with marks of its own, as Claude Code keeps each message apart, also
@@ -278,6 +282,13 @@ impl Output {
     /// conversation reads what comes of it as the command's.
     pub fn show_command(&mut self, command: &str) {
         self.show_user_line(&command_text(command));
+        let name = command.split_whitespace().next().unwrap_or_default();
+        self.reply_label = Some(command_text(name));
+    }
+
+    /// Ends the reply to the command that ran, so what Claude writes next has its plain mark.
+    pub fn end_command_reply(&mut self) {
+        self.reply_label = None;
     }
 
     /// Adds a line of what the user did, in the user's section, as a message, so what answers it
@@ -391,9 +402,9 @@ impl Output {
     /// Shows a narration, which comes whole, and only as the API's summary of what Claude wrote.
     /// Being a block of its own, it starts with a mark, which says so.
     pub fn show_narration(&mut self, text: &str) {
-        self.reply_label = Some("summarized");
+        let label = self.reply_label.replace("summarized".to_string());
         self.show_text_end(text);
-        self.reply_label = None;
+        self.reply_label = label;
     }
 
     /// Ends the conversation, since Claude Code ended. The text Claude was writing ends where it
@@ -798,17 +809,15 @@ impl Output {
     fn push_side_answer(&mut self, command: &str, answer: Result<String, String>) {
         let status = self.status.clone();
         let has_streamed = std::mem::take(&mut self.has_streamed);
+        let label = self.reply_label.take();
         self.show_command(command);
         match answer {
-            Ok(answer) => {
-                self.reply_label = Some(":btw");
-                self.show_text_end(&answer);
-                self.reply_label = None;
-            }
+            Ok(answer) => self.show_text_end(&answer),
             Err(why) => self.show_notice(Notice::new(NoticeMark::Error, why.as_str())),
         }
         self.has_streamed = has_streamed;
         self.status = status;
+        self.reply_label = label;
         self.pending_break = None;
         self.position = Position::In(Section::Message);
     }
@@ -891,7 +900,9 @@ impl Output {
     }
 
     fn reply_mark(&self) -> Line {
-        self.reply_label.map_or_else(reply_mark, labeled_reply_mark)
+        self.reply_label
+            .as_deref()
+            .map_or_else(reply_mark, labeled_reply_mark)
     }
 
     /// Adds a detail line, after the break that sets it apart, if one waits. A detail line is any
@@ -1221,6 +1232,18 @@ mod tests {
             subagent: None,
         });
         assert_eq!(output.take_lines()[0], reply_mark());
+    }
+
+    #[test]
+    fn a_message_ends_the_label_of_the_command_before_it() {
+        let mut output = output_after_message();
+        output.show_command("model sonnet");
+        output.show_text_end("Set model to Sonnet");
+        output.show_message("Hi");
+        output.show_text_end("Hello.");
+        let text: Vec<String> = output.take_lines().iter().map(Line::text).collect();
+        assert!(text.contains(&"‹‹ :model".to_string()));
+        assert_eq!(text[text.len() - 2..], ["‹‹", "Hello."]);
     }
 
     #[test]
@@ -2050,7 +2073,7 @@ mod tests {
             output.take_rows(),
             [
                 user_line(":compact"),
-                reply_mark().into(),
+                labeled_reply_mark(":compact").into(),
                 Notice::new(NoticeMark::Noted, "compacted from 19,812 to 6,578 tokens").lines()[0]
                     .clone()
                     .into()

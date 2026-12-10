@@ -460,6 +460,9 @@ impl Shared {
             }
             Event::MessageRead(id) => self.note_read(&id),
             Event::MessageDropped(id) => self.note_dropped(&id),
+            // Claude Code runs what the user sent one at a time, so what it finished is the
+            // command whose reply shows, if any
+            Event::MessageDone(_) => self.output.end_command_reply(),
             Event::TurnEnd(end) => {
                 self.output.show_turn_end(&end);
                 forward(Input::TurnEnded);
@@ -1148,6 +1151,23 @@ mod tests {
         assert_eq!(withdrawn, ["first"]);
         assert!(!shared.is_withdrawal_late);
         assert_eq!(shared.output.take_lines(), Vec::new());
+    }
+
+    #[test]
+    fn a_command_s_reply_is_labeled_with_it_until_claude_code_finishes_it() {
+        let mut shared = shared();
+        shared.queue_command("c", "model sonnet");
+        let reply = |text: &str| vec![Event::TextEnd(text.to_string())];
+        note_all(&mut shared, vec![Event::MessageRead("c".to_string())]);
+        note_all(&mut shared, reply("Set model to Sonnet"));
+        note_all(&mut shared, vec![Event::MessageDone("c".to_string())]);
+        note_all(&mut shared, reply("Hello."));
+        let lines: Vec<String> = (shared.output.take_lines().iter())
+            .map(text::Line::text)
+            .collect();
+        assert!(lines.contains(&"‹‹ :model".to_string()));
+        assert_eq!(lines.last().map(String::as_str), Some("Hello."));
+        assert_eq!(lines[lines.len() - 2], "‹‹");
     }
 
     #[test]

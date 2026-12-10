@@ -210,11 +210,11 @@ The commands Tab completes are those Claude Code lists for the session: its own 
 A plugin's skill starts with its plugin's name, like `anthropic-skills:pdf`.
 The command line edits as the box does in insert mode, Esc closes it, and Enter runs it.
 
-Claude Code runs a command once Claude's turn ends, and the conversation shows the command as yours then, like `›› :model sonnet`, and Claude Code's answer as its reply, like `Set model to Sonnet 5.5 for this session only`.
+Claude Code runs a command once Claude's turn ends, and the conversation shows the command as yours then, like `›› :model sonnet`, and Claude Code's answer as its reply, marked with the command, like `‹‹ :model` and then `Set model to Sonnet 5.5 for this session only`.
 `/compact` has no answer, so the compaction shows instead, like `compacted from 19,812 to 6,578 tokens`.
 `/clear` shows as the boundary of the new session, as Ctrl+L does.
 `btw` and a question, like `btw why does this test fail?`, asks Claude a side question at once, during a turn too, as Claude Code's `/btw` does: Claude answers from the conversation with no tools, and neither the question nor the answer joins the conversation.
-The conversation shows them as a command and its answer, marked `‹‹ :btw`, once Claude finishes the text it is writing.
+The conversation shows them as a command and its answer, once Claude finishes the text it is writing.
 Claude Code hands a command it does not know to Claude, as a message.
 So Enter on a command needs a second press when the cache may be cold, as on a message.
 

@@ -104,7 +104,7 @@ impl Setup {
 }
 
 /// The checks, by setup.
-pub const CHECKS: [Check; 33] = [
+pub const CHECKS: [Check; 34] = [
     Check {
         name: "the sign-in status tells when it ends",
         setup: Setup::Live(the_sign_in_status_tells_when_it_ends),
@@ -140,6 +140,10 @@ pub const CHECKS: [Check; 33] = [
     Check {
         name: "a command is told as it runs",
         setup: Setup::Hermetic(a_command_is_told_as_it_runs),
+    },
+    Check {
+        name: "what was sent before a command completes before it starts",
+        setup: Setup::Hermetic(what_was_sent_before_a_command_completes_before_it_starts),
     },
     Check {
         name: "the status requests stay local",
@@ -877,7 +881,8 @@ const CLEAR_ID: &str = "claudio-check-clear";
 pub const COMMAND_ID: &str = "claudio-check-command";
 
 /// Seen with Claude Code: a command sent with an id, like `/cost`, is told by the id in
-/// `command_lifecycle` as a message is, `started` as Claude Code runs it, before what it writes.
+/// `command_lifecycle` as a message is, `started` as Claude Code runs it, before what it writes,
+/// and `completed` after the end of its turn.
 pub(crate) fn a_command_is_told_as_it_runs(fake: &Hermetic) -> Result<(), String> {
     let lines = fake.run(|run| {
         run.send(&protocol::Command::Run {
@@ -895,6 +900,64 @@ pub fn command() -> Vec<String> {
     vec![
         lifecycle(COMMAND_ID, "started"),
         json!({"type": "result", "subtype": "success"}).to_string(),
+        lifecycle(COMMAND_ID, "completed"),
+    ]
+}
+
+/// Seen with Claude Code: it finishes what the user sent one at a time, so all that was sent
+/// before a command says `completed` in `command_lifecycle` before the command says `started`,
+/// a message read beside a tool's result in the middle of a turn too, whose `completed` comes
+/// before the end of that turn.
+pub(crate) fn what_was_sent_before_a_command_completes_before_it_starts(
+    fake: &Hermetic,
+) -> Result<(), String> {
+    let lines = fake.run(|run| {
+        run.send_message(ORDER_MESSAGE)?;
+        let mut lines = run.read_until(|line| {
+            line["type"] == "assistant" && line["message"]["content"][0]["type"] == "tool_use"
+        })?;
+        run.send(&protocol::Command::Message {
+            id: ORDER_QUEUED_ID,
+            text: REPLY_OK_MESSAGE,
+        })?;
+        run.send(&protocol::Command::Run {
+            id: COMMAND_ID,
+            command: "cost",
+        })?;
+        lines.extend(run.read_until(|line| is_lifecycle(line, COMMAND_ID, "completed"))?);
+        Ok(lines)
+    })?;
+    compare(
+        &["message read", "message done", "turn end"],
+        &lines,
+        &ordered(),
+    )
+}
+
+/// The message of the check of the order in which Claude Code finishes what was sent, whose turn
+/// calls a tool, so the next message reaches Claude beside the tool's result.
+pub const ORDER_MESSAGE: &str = "Run sleep 2 with Bash";
+/// The id of the message that check sends while the tool runs.
+pub const ORDER_QUEUED_ID: &str = "claudio-check-order";
+
+/// What Claude Code writes for [`ORDER_MESSAGE`] once a message and `/cost` wait behind its
+/// call, from the call on, without what `/cost` writes.
+#[must_use]
+pub fn ordered() -> Vec<String> {
+    let turn_end = json!({"type": "result", "subtype": "success"}).to_string();
+    vec![
+        lifecycle(CHECK_MESSAGE_ID, "queued"),
+        lifecycle(CHECK_MESSAGE_ID, "started"),
+        tool_use("toolu_order", "Bash", &json!({"command": "sleep 2"})).to_string(),
+        lifecycle(ORDER_QUEUED_ID, "queued"),
+        lifecycle(COMMAND_ID, "queued"),
+        lifecycle(ORDER_QUEUED_ID, "started"),
+        lifecycle(ORDER_QUEUED_ID, "completed"),
+        turn_end.clone(),
+        lifecycle(CHECK_MESSAGE_ID, "completed"),
+        lifecycle(COMMAND_ID, "started"),
+        turn_end,
+        lifecycle(COMMAND_ID, "completed"),
     ]
 }
 
@@ -2130,6 +2193,7 @@ fn summary(kinds: &[&str], events: &[Event]) -> Vec<String> {
                 Event::TurnEnd(end) => ("turn end", vec![], format!("{end:?}")),
                 Event::MessageRead(id) => ("message read", vec![id], String::new()),
                 Event::MessageDropped(id) => ("message dropped", vec![id], String::new()),
+                Event::MessageDone(id) => ("message done", vec![id], String::new()),
                 Event::ToolUse(tool_use) => ("tool use", vec![&tool_use.id], String::new()),
                 Event::ToolResult(result) => {
                     ("tool result", vec![&result.tool_use_id], String::new())

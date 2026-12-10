@@ -113,6 +113,12 @@ pub enum Event {
     /// Claude Code dropped the message with this id, which claudio sent, unless Claude read it
     /// already.
     MessageDropped(String),
+    /// Claude Code finished what the user sent with this id, after all Claude Code wrote for that
+    /// message and the end of the turn, and before it starts a command sent after it.
+    ///
+    /// Undocumented: [`crate::contract::a_command_is_told_as_it_runs`],
+    /// [`crate::contract::what_was_sent_before_a_command_completes_before_it_starts`]
+    MessageDone(String),
     /// The end of a turn.
     TurnEnd(TurnEnd),
     /// What Claude Code predicts the user sends next, after a turn.
@@ -713,9 +719,8 @@ pub fn read_events(line: &str) -> Result<Vec<Event>, String> {
         } => match state.as_str() {
             "started" => Shown(vec![Event::MessageRead(command_uuid)]),
             "cancelled" => Shown(vec![Event::MessageDropped(command_uuid)]),
-            "queued" | "completed" => {
-                Skipped("the session's state tells when Claude works on a message")
-            }
+            "completed" => Shown(vec![Event::MessageDone(command_uuid)]),
+            "queued" => Skipped("the session's state tells when Claude works on a message"),
             _ => Flagged(unknown(line, "message state", "/state")),
         },
         Message::Unknown => Flagged(unknown(line, "message", "/type")),

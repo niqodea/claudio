@@ -550,7 +550,8 @@ impl Session {
     }
 
     /// Waits until the screen and the cursor stay the same over two looks, so the terminal has
-    /// drawn all that claudio wrote.
+    /// drawn all that claudio wrote. This is a wait-and-check, the one that the tests that
+    /// `cargo test` runs still have, as no terminal tells when it drew all it was given.
     fn wait_until_settled(&self) {
         let look = || (self.terminal.screen(), self.cursor_row());
         let mut last = look();

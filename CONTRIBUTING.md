@@ -40,6 +40,7 @@ cargo run --bin claudio
 
 ## Run the tests
 
+While you change code, `cargo test --lib` runs the unit tests alone, in a fraction of a second.
 Before committing, run `./lint` and the tests.
 
 The tests come in kinds by what they need to run, as [Software Engineering at Google](https://abseil.io/resources/swe-book/html/ch11.html#test_size) sorts tests by the resources they use.
@@ -57,7 +58,8 @@ A test goes in the first kind of the table that can fail on what it checks, as t
 A test in a terminal checks only what a terminal alone shows, like a resize, keys typed before claudio starts, or a signal.
 It runs in Alacritty's engine, `alacritty_terminal`, which the test feeds what claudio writes, with no window, as [Microsoft's tui-test](https://github.com/microsoft/tui-test) runs apps by default.
 Since terminals differ in how they rewrap the screen as it resizes, a feature adds each other terminal, `tmux`, `wezterm`, `kitty` and `ghostty`, and the tests that hold only in tmux are ignored without it.
-The contract checks wait seconds on purpose, as one proves that Claude Code does not exit, so they stay out of `cargo test`.
+A test that `cargo test` runs never sleeps to let something happen: it polls for what shows that it happened, as the book advises against a "wait-and-check" in its section on speed, and a test that has to wait goes in a kind with a feature of its own.
+So the contract checks, which wait seconds on purpose, as one proves that Claude Code does not exit, stay out of `cargo test`.
 Run them against the fake whenever you change `src/contract.rs`, `src/fake_api.rs` or `src/bin/fake-claude.rs`, so the fake keeps doing what the real Claude Code does, which the other tests rely on.
 A bug that only a larger kind seems able to catch is a sign that the fix is not yet where the cause is: logic that a key reaches belongs in a unit test of the code that holds the state.
 

@@ -430,12 +430,7 @@ impl InputLine {
             }
             std::mem::take(&mut shared.withdrawn)
         };
-        for message in &withdrawn {
-            self.editor.put_above(&message.text);
-            if message.withdrawal == Withdrawal::Stop {
-                self.editor.go_to_start();
-            }
-        }
+        put_back(&mut self.editor, &withdrawn);
         !withdrawn.is_empty()
     }
 
@@ -2427,6 +2422,18 @@ fn describe_work(output: &Output, work: &Work, queued: usize) -> Option<String> 
     })
 }
 
+/// Puts the messages taken back into the box, each above its text: a popped one with the cursor
+/// after it, to go on writing it, and those a stop took back with the cursor on the first column
+/// in normal mode.
+fn put_back(editor: &mut Editor, withdrawn: &[crate::Withdrawn]) {
+    for message in withdrawn {
+        editor.put_above(&message.text);
+        if message.withdrawal == Withdrawal::Stop {
+            editor.go_to_start();
+        }
+    }
+}
+
 /// Marks the live rows below the line Claude still writes, its `open_count` rows, as a prompt:
 /// the prompt starts at the label row, `label_height` rows, or at the box without one, and the
 /// input at the box, `box_count` rows.
@@ -2443,6 +2450,24 @@ fn mark_prompt(text: &mut [String], open_count: usize, label_height: usize, box_
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_popped_message_goes_above_the_box_to_go_on_and_a_stop_s_to_its_start() {
+        let taken = |text: &str, withdrawal| crate::Withdrawn {
+            text: text.to_string(),
+            withdrawal,
+        };
+        let mut editor = Editor::new("draft");
+        put_back(&mut editor, &[taken("newest", Withdrawal::Pop)]);
+        assert_eq!(editor.text(), "newest\ndraft");
+        assert_eq!(
+            (editor.cursor(), editor.mode()),
+            ("newest".len(), Mode::Insert)
+        );
+        put_back(&mut editor, &[taken("first\nsecond", Withdrawal::Stop)]);
+        assert_eq!(editor.text(), "first\nsecond\nnewest\ndraft");
+        assert_eq!((editor.cursor(), editor.mode()), (0, Mode::Normal));
+    }
 
     #[test]
     fn the_label_row_starts_a_prompt_and_the_box_its_input() {

@@ -1502,8 +1502,7 @@ pub const STOPPED_CALL_MESSAGE: &str = "Run sleep 5 with Bash";
 pub const REPLY_OK_MESSAGE: &str = "Reply ok";
 
 /// A command that runs until the check creates [`RELEASE_FILE`] in the directory Claude Code runs
-/// in, so the check, rather than a sleep, decides when the command ends. The fake API's slow
-/// reply ends on the same file.
+/// in, so the check, rather than a sleep, decides when the command ends.
 pub const HELD_COMMAND: &str = "until [ -e released ]; do sleep 0.1; done";
 pub const RELEASE_FILE: &str = "released";
 pub const HELD_TASK_MESSAGE: &str =
@@ -2257,7 +2256,7 @@ impl Run {
         self.input = None;
     }
 
-    /// Ends [`HELD_COMMAND`].
+    /// Creates [`RELEASE_FILE`], which ends [`HELD_COMMAND`] and the slow reply.
     fn release(&self) -> Result<(), String> {
         std::fs::write(self.directory.path().join(RELEASE_FILE), "")
             .map_err(|error| format!("cannot release the held command: {error}"))

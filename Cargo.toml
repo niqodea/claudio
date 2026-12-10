@@ -43,8 +43,8 @@ wezterm-term = { package = "tattoy-wezterm-term", version = "=0.1.0-fork.5", opt
 # The terminal the tests run claudio in, Alacritty's engine, which needs nothing installed
 alacritty_terminal = "0.26"
 
-# The tests that run a program from outside the repository, or a terminal's engine, one feature
-# for each, so `cargo test` needs nothing installed
+# The tests that run a program from outside the repository or a terminal's engine, or that wait on
+# purpose, one feature for each, so `cargo test` needs nothing installed and never sleeps
 [features]
 contract = []
 ghostty = []
@@ -53,8 +53,6 @@ tmux = []
 vim = []
 wezterm = ["dep:wezterm-term"]
 
-# The contract checks against the fake Claude Code, which wait seconds on purpose, so they run
-# only with their feature
 [[test]]
 name = "fake_claude"
 required-features = ["contract"]

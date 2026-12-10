@@ -11,8 +11,8 @@ fn the_fake_passes_the_free_checks() {
     // The test is alone in its binary, and sets it before its threads start, so no other thread
     // reads the environment meanwhile
     unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", config.path()) };
-    // The checks run at once, since some wait seconds on purpose, like for a slow reply, and each
-    // starts a fake of its own
+    // The checks run at once, since some wait seconds on purpose, like the one that proves Claude
+    // Code does not exit, and each starts a fake of its own
     let failures: Vec<String> = std::thread::scope(|scope| {
         let runs: Vec<_> = claudio::contract::CHECKS
             .iter()

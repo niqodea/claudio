@@ -56,7 +56,6 @@ Only a mark's row, like `››`, and the text a notice quotes depend on the lin
 
 A redraw never loses a line of the conversation, in any terminal.
 Where claudio cannot know where a resize moved its rows, it leaves a copy of its live rows rather than risk the conversation: of the label row, the box, or the start of the line Claude is still writing, as `climb.rs` explains.
-Each resize test checks, as it ends, that the conversation shows every message it sent once, in order, with its reply, in every terminal.
 
 The label row and the input box are below the conversation and are drawn again on every key, so they may use the terminal's width.
 The state of the input box, like vi's mode, may even show only through the cursor's shape, since only the person typing needs it.

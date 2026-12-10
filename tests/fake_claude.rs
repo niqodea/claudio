@@ -8,18 +8,23 @@ fn the_fake_passes_the_free_checks() {
     let fake = Path::new(env!("CARGO_BIN_EXE_fake-claude"));
     // A config directory of the test's own keeps the fake's copy of the usage out of the user's
     let config = tempfile::tempdir().expect("a temporary directory");
-    // The test is alone in its binary, so no other thread reads the environment meanwhile
+    // The test is alone in its binary, and sets it before its threads start, so no other thread
+    // reads the environment meanwhile
     unsafe { std::env::set_var("CLAUDE_CONFIG_DIR", config.path()) };
-    let failures: Vec<String> = claudio::contract::CHECKS
-        .iter()
-        .filter(|check| !check.setup.is_paid())
-        .filter_map(|check| {
-            check
-                .setup
-                .run(fake)
-                .err()
-                .map(|error| format!("{}: {error}", check.name))
-        })
-        .collect();
+    // The checks run at once, since some wait seconds on purpose, like for a slow reply, and each
+    // starts a fake of its own
+    let failures: Vec<String> = std::thread::scope(|scope| {
+        let runs: Vec<_> = claudio::contract::CHECKS
+            .iter()
+            .filter(|check| !check.setup.is_paid())
+            .map(|check| (check.name, scope.spawn(|| check.setup.run(fake))))
+            .collect();
+        runs.into_iter()
+            .filter_map(|(name, run)| {
+                let result = run.join().expect("a check that ends without panicking");
+                result.err().map(|error| format!("{name}: {error}"))
+            })
+            .collect()
+    });
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }

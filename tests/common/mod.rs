@@ -136,9 +136,9 @@ pub fn terminals() -> Vec<Start> {
     ]
 }
 
-/// How to start each terminal a test runs in where backspace at a row's start goes up onto a row
-/// that wrapped into it, as claudio's redraw after a resize relies on: tmux's. Alacritty's
-/// backspace stops at the row's start, so claudio leaves stray rows there after a resize.
+/// How to start each terminal with the five properties that `tests/resize.rs` lists, which its
+/// tests of the resize rules rely on: only tmux. Alacritty's backspace stops at a row's start, and
+/// Ghostty's climbs, yet Ghostty 1.4.0's engine fails 8 of those tests.
 pub fn terminals_whose_backspace_climbs() -> Vec<Start> {
     vec![
         #[cfg(feature = "tmux")]

@@ -236,6 +236,7 @@ const BOX_ROWS: usize = 3;
 /// The narrower screens, a column at a time, move the live rows up a row each, until the one
 /// that takes them past the screen's top, which leaves one copy of the label row.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn each_narrower_screen_moves_the_live_rows_up_a_row_until_one_leaves_a_copy() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 62, 14);
@@ -262,6 +263,7 @@ fn each_narrower_screen_moves_the_live_rows_up_a_row_until_one_leaves_a_copy() {
 /// One narrower screen moves the live rows up as many rows as the label row wraps onto, however
 /// narrower it is, so it leaves no copy while the conversation above has that many rows.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn one_narrower_screen_moves_the_live_rows_up_by_the_rows_the_label_row_wraps_onto() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 62, 14);
@@ -277,6 +279,7 @@ fn one_narrower_screen_moves_the_live_rows_up_by_the_rows_the_label_row_wraps_on
 /// Claude's next lines fill the empty rows that narrower screens left, so the live rows end at
 /// the screen's bottom again.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn claudes_next_lines_move_the_live_rows_back_down() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 62, 14);
@@ -296,6 +299,7 @@ fn claudes_next_lines_move_the_live_rows_back_down() {
 /// A shorter screen gives up the empty rows below the live rows first, so the live rows keep
 /// their place.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_shorter_screen_gives_up_the_empty_rows_first() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 62, 14);
@@ -316,6 +320,7 @@ fn a_shorter_screen_gives_up_the_empty_rows_first() {
 /// A wider screen leaves the live rows where they are, empty rows below them included, while the
 /// scrollback holds as many rows as join again.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_wider_screen_with_a_scrollback_leaves_the_live_rows_where_they_are() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 62, 14);
@@ -333,6 +338,7 @@ fn a_wider_screen_with_a_scrollback_leaves_the_live_rows_where_they_are() {
 /// A taller screen takes its rows from the scrollback, above the conversation, and keeps the
 /// empty rows below the live rows.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_taller_screen_takes_its_rows_from_the_scrollback() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 62, 14);
@@ -350,6 +356,7 @@ fn a_taller_screen_takes_its_rows_from_the_scrollback() {
 /// A wider screen with an empty scrollback moves the live rows up by the rows that join again,
 /// and leaves as many empty rows below them.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_wider_screen_with_an_empty_scrollback_moves_the_live_rows_up() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 30, 30);
@@ -367,6 +374,7 @@ fn a_wider_screen_with_an_empty_scrollback_moves_the_live_rows_up() {
 /// A taller screen takes as many rows as the scrollback holds from it, and adds the rest as empty
 /// rows below the live rows.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_taller_screen_adds_empty_rows_once_the_scrollback_runs_out() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 30, 30);
@@ -387,6 +395,7 @@ fn a_taller_screen_adds_empty_rows_once_the_scrollback_runs_out() {
 /// Two narrower screens that claudio hears of together act as one, from the size it last drew
 /// for: 62 columns wrap onto one more row at 60 as at 61, so the live rows move up a row.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn narrower_screens_heard_together_act_as_one() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 62, 14);
@@ -402,6 +411,7 @@ fn narrower_screens_heard_together_act_as_one() {
 /// A row of the box full of text fills its row as the label row does, so a narrower screen wraps
 /// both, and the live rows move up two rows.
 #[test]
+#[cfg_attr(not(feature = "tmux"), ignore = "needs --features tmux")]
 fn a_full_row_of_the_box_wraps_as_the_label_row_does() {
     for start in common::terminals_whose_backspace_climbs() {
         let session = Session::start(start, 62, 14);

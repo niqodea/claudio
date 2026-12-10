@@ -54,8 +54,9 @@ Each line claudio writes in its own words also makes sense without the lines aro
 For example, the command that resumes a session is on the line that ends it.
 Only a mark's row, like `››`, and the text a notice quotes depend on the lines around them.
 
-A redraw never loses or repeats a line of the conversation, in any terminal.
-Where claudio cannot know where a resize moved its rows, it leaves a copy of the label row or the box rather than risk the conversation, as `climb.rs` explains, and the resize tests check both in every terminal.
+A redraw never loses a line of the conversation, in any terminal.
+Where claudio cannot know where a resize moved its rows, it leaves a copy of its live rows rather than risk the conversation: of the label row, the box, or the start of the line Claude is still writing, as `climb.rs` explains.
+Each resize test checks, as it ends, that the conversation shows every message it sent once, in order, with its reply, in every terminal.
 
 The label row and the input box are below the conversation and are drawn again on every key, so they may use the terminal's width.
 The state of the input box, like vi's mode, may even show only through the cursor's shape, since only the person typing needs it.

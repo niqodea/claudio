@@ -62,6 +62,7 @@
 
 mod common;
 
+use std::cell::RefCell;
 use std::ffi::CString;
 use std::fs;
 use std::io::Write;
@@ -110,26 +111,6 @@ fn a_shrink_while_a_reply_is_on_its_way_loses_nothing_and_leaves_nothing() {
         session.wait_for_reply_to("message 3");
 
         let history = session.terminal.history();
-        let shown: Vec<&str> = history
-            .lines()
-            .map(str::trim)
-            .filter(|line| {
-                line.starts_with("message ") || [FIRST_BLOCK, SECOND_BLOCK].contains(line)
-            })
-            .collect();
-        let expected: Vec<String> = (1..=3)
-            .flat_map(|n| {
-                [
-                    format!("message {n}"),
-                    FIRST_BLOCK.into(),
-                    SECOND_BLOCK.into(),
-                ]
-            })
-            .collect();
-        assert_eq!(
-            shown, expected,
-            "the conversation lost or repeated lines:\n{history}"
-        );
         let labels = history.lines().filter(|line| is_label_row(line)).count();
         assert_eq!(labels, 1, "copies of the label row stayed:\n{history}");
     }
@@ -207,7 +188,7 @@ fn a_narrower_screen_leaves_a_copy_of_the_label_row_exactly_where_claudio_warns_
     for start in common::terminals() {
         let session = Session::start(start, 62, 14);
         let warned = session.terminal.history().contains(STRAY_WARNING);
-        let sent = session.fill_screen();
+        session.fill_screen();
         // A draft keeps the cursor off the box's first column: WezTerm moves a cursor in that
         // column up a row on a narrower screen, as if its row continued the one above
         // Ref: https://github.com/wezterm/wezterm/blob/main/term/src/screen.rs, `rewrap_lines`
@@ -222,31 +203,6 @@ fn a_narrower_screen_leaves_a_copy_of_the_label_row_exactly_where_claudio_warns_
             labels > 1,
             warned,
             "in {}, claudio warned of copies: {warned}, and the label row shows {labels} times:\n{rows}",
-            session.terminal.name()
-        );
-        // A copy is all a narrower screen may leave: the climb back stops short of the live rows'
-        // first row at worst, so it never erases the conversation above them
-        let history = session.terminal.history();
-        let shown: Vec<&str> = history
-            .lines()
-            .map(str::trim)
-            .filter(|line| {
-                line.starts_with("filler ") || [FIRST_BLOCK, SECOND_BLOCK].contains(line)
-            })
-            .collect();
-        let expected: Vec<String> = (1..=sent)
-            .flat_map(|n| {
-                [
-                    format!("filler {n}"),
-                    FIRST_BLOCK.into(),
-                    SECOND_BLOCK.into(),
-                ]
-            })
-            .collect();
-        assert_eq!(
-            shown,
-            expected,
-            "in {}, the conversation lost or repeated lines:\n{history}",
             session.terminal.name()
         );
     }
@@ -452,6 +408,9 @@ fn a_full_row_of_the_box_wraps_as_the_label_row_does() {
 struct Session {
     terminal: Box<dyn Terminal>,
     dir: tempfile::TempDir,
+    /// The messages sent, each with whether the test waited for its reply's two blocks, which the
+    /// session checks the conversation for as it ends.
+    sent: RefCell<Vec<(String, bool)>>,
 }
 
 impl Session {
@@ -476,6 +435,7 @@ impl Session {
         let session = Session {
             terminal: start(width, height, &program),
             dir,
+            sent: RefCell::new(Vec::new()),
         };
         session
             .terminal
@@ -615,6 +575,14 @@ impl Session {
     fn send_message(&self, text: &str) {
         self.terminal.type_text(text);
         self.terminal.press(Key::Enter);
+        self.sent.borrow_mut().push((text.to_string(), false));
+    }
+
+    /// Notes that the reply to `message`, its two blocks, is in the conversation.
+    fn note_reply(&self, message: &str) {
+        if let Some(sent) = (self.sent.borrow_mut().iter_mut()).rfind(|(text, _)| text == message) {
+            sent.1 = true;
+        }
     }
 
     fn wait_for_reply_to(&self, message: &str) {
@@ -628,6 +596,7 @@ impl Session {
             .wait_until(&format!("the reply to {message}"), &mut || {
                 self.after_reply(message, SECOND_BLOCK).is_some()
             });
+        self.note_reply(message);
         self.wait_until_settled();
     }
 
@@ -642,6 +611,9 @@ impl Session {
                     .is_some_and(|rest| rest.contains(IDLE))
                     && self.terminal.screen().contains(IDLE)
             });
+        if end == SECOND_BLOCK {
+            self.note_reply(message);
+        }
     }
 
     /// What claudio wrote from the end of its reply to `message`, once it wrote the reply up to `end`.
@@ -663,6 +635,40 @@ impl Session {
             |_| String::new(),
             |bytes| String::from_utf8_lossy(&bytes).into_owned(),
         )
+    }
+}
+
+/// As each test ends, in every terminal, the conversation shows every message the test sent
+/// once, in order, each followed by its reply where the test waited for it: whatever a resize
+/// leaves on screen or in the scrollback, it loses no line of the conversation and repeats none
+/// of these.
+impl Drop for Session {
+    fn drop(&mut self) {
+        if thread::panicking() {
+            return;
+        }
+        let sent = self.sent.borrow();
+        let history = self.terminal.history();
+        let is_sent = |line: &str| sent.iter().any(|(text, _)| text == line);
+        let shown: Vec<&str> = (history.lines().map(str::trim))
+            .filter(|line| is_sent(line) || [FIRST_BLOCK, SECOND_BLOCK].contains(line))
+            .collect();
+        let expected: Vec<&str> = (sent.iter())
+            .flat_map(|(text, replied)| {
+                let reply: &[&str] = if *replied {
+                    &[FIRST_BLOCK, SECOND_BLOCK]
+                } else {
+                    &[]
+                };
+                std::iter::once(text.as_str()).chain(reply.iter().copied())
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            expected,
+            "in {}, the conversation lost or repeated lines:\n{history}",
+            self.terminal.name()
+        );
     }
 }
 

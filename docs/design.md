@@ -11,17 +11,15 @@ A decision about one part of the code is in a comment on that code, and how to u
 
 ## What claudio takes on
 
-claudio takes on something only when, without it, the user would switch to the interactive Claude Code.
+claudio takes on what Claude Code offers in `claude -p`, and nothing else: each command the session lists runs through `:`, and each control request a client can send has a way to send it.
+What only the interactive Claude Code does, with no request behind it, like `/theme` or vim mode, stays there, and `claudio claude run --resume <id>` opens the same session in it.
+So whether claudio supports something is not a judgment: Claude Code's protocol settles it, the same for every user.
 claudio also takes on what the conversation would otherwise hide, like a compaction of the context.
-claudio adds a feature only once its absence gets in the way of real use, never because Claude Code's docs list it.
-claudio prefers one general mechanism to a special case for each command: `:` sends any command to Claude Code as written, and the answer shows as any reply does.
-claudio need not do everything Claude Code does, since `claudio claude run --resume <id>` opens the same session in the interactive Claude Code.
+claudio prefers one general mechanism to a special case: `:` sends any command to Claude Code as written, the answer shows as any reply does, and a control request that Claude Code refuses as a command, like `/rewind`, takes that command's name.
 
 So claudio leaves these out on purpose:
 
 - a view of its own for one command, where Claude Code's reply reads well enough
-- a key or a list for what Claude Code's settings already set, like the permission mode
-- completion and checks that need a list of Claude Code's commands, since such a list goes stale with each new version
 
 ## What Claude Code reports
 

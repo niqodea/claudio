@@ -207,7 +207,7 @@ fn a_narrower_screen_leaves_a_copy_of_the_label_row_exactly_where_claudio_warns_
     for start in common::terminals() {
         let session = Session::start(start, 62, 14);
         let warned = session.terminal.history().contains(STRAY_WARNING);
-        session.fill_screen();
+        let sent = session.fill_screen();
         // A draft keeps the cursor off the box's first column: WezTerm moves a cursor in that
         // column up a row on a narrower screen, as if its row continued the one above
         // Ref: https://github.com/wezterm/wezterm/blob/main/term/src/screen.rs, `rewrap_lines`
@@ -222,6 +222,31 @@ fn a_narrower_screen_leaves_a_copy_of_the_label_row_exactly_where_claudio_warns_
             labels > 1,
             warned,
             "in {}, claudio warned of copies: {warned}, and the label row shows {labels} times:\n{rows}",
+            session.terminal.name()
+        );
+        // A copy is all a narrower screen may leave: the climb back stops short of the live rows'
+        // first row at worst, so it never erases the conversation above them
+        let history = session.terminal.history();
+        let shown: Vec<&str> = history
+            .lines()
+            .map(str::trim)
+            .filter(|line| {
+                line.starts_with("filler ") || [FIRST_BLOCK, SECOND_BLOCK].contains(line)
+            })
+            .collect();
+        let expected: Vec<String> = (1..=sent)
+            .flat_map(|n| {
+                [
+                    format!("filler {n}"),
+                    FIRST_BLOCK.into(),
+                    SECOND_BLOCK.into(),
+                ]
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            expected,
+            "in {}, the conversation lost or repeated lines:\n{history}",
             session.terminal.name()
         );
     }
@@ -503,8 +528,9 @@ impl Session {
         self.wait_until_settled();
     }
 
-    /// Sends messages until the conversation fills the screen, with the live rows at its bottom.
-    fn fill_screen(&self) {
+    /// Sends messages until the conversation fills the screen, with the live rows at its bottom,
+    /// and returns how many it sent, `filler 1` on.
+    fn fill_screen(&self) -> usize {
         let mut sent = 0;
         while self.empty_rows_below() > 0 {
             sent += 1;
@@ -513,6 +539,7 @@ impl Session {
             self.wait_for_reply_to(&message);
             self.wait_until_settled();
         }
+        sent
     }
 
     /// The conversation's rows on screen above the label row.

@@ -18,6 +18,7 @@ use crate::log::{self, Record};
 use crate::picker::Draft;
 use crate::protocol::{Answer, Ask, AskKind, Command};
 use crate::questions::{Questions, Sent};
+use crate::shell;
 use crate::termination::Termination;
 use crate::{Shared, Withdrawal, Withdrawn, lock};
 
@@ -273,6 +274,9 @@ impl<'a> Conversation<'a> {
         if command == "clear" {
             return self.clear();
         }
+        if let Some(shell) = command.strip_prefix('!') {
+            return self.run_shell(command, shell.trim());
+        }
         let id = Uuid::new_v4().to_string();
         lock(&self.session.shared).queue_command(&id, command);
         // Claude Code refuses `/btw` in `claude -p`, but answers its control request,
@@ -281,6 +285,31 @@ impl<'a> Conversation<'a> {
             Some(question) => self.send(&Command::SideQuestion { id: &id, question }),
             None => self.send(&Command::Run { id: &id, command }),
         }
+    }
+
+    /// Runs the shell command `shell`, which the user typed as `command`, and hands it to Claude
+    /// Code as its own `!` does, in messages that Claude reads with the next one, or as one,
+    /// when the settings have Claude reply. The conversation shows the command as it ends,
+    /// since Claude Code takes no part in running it.
+    fn run_shell(&mut self, command: &str, shell: &str) -> Result<(), String> {
+        let Some(run) = self.session.input.run_shell(shell)? else {
+            return Ok(());
+        };
+        let mut guard = lock(&self.session.shared);
+        let replies = guard.replies_to_shell;
+        let messages = shell::messages(shell, &run, replies);
+        guard.output.show_shell_run(command, run);
+        drop(guard);
+        let last = messages.len() - 1;
+        for (index, text) in messages.iter().enumerate() {
+            let id = Uuid::new_v4().to_string();
+            self.send(&Command::Append {
+                id: &id,
+                text,
+                should_query: replies && index == last,
+            })?;
+        }
+        Ok(())
     }
 
     /// Clears the context now, or once no task runs in the background, as `Shared::hold_clear`

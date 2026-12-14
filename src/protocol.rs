@@ -169,6 +169,8 @@ pub enum Event {
     ///
     /// Ref: `SDKControlCancelRequest` in `sdk.d.ts`
     Withdrawn(String),
+    /// Whether Claude replies to a shell command the user runs, as the settings say.
+    RepliesToShell(bool),
     /// Claude's answer to the side question with this id, or why Claude Code gave none.
     SideAnswer {
         id: String,
@@ -424,6 +426,16 @@ pub enum Command<'a> {
         id: &'a str,
         command: &'a str,
     },
+    /// Appends a message of the user's that Claude reads with the next one, unless it
+    /// `should_query`, which reads it as a message, as Claude Code's own `!` appends a shell
+    /// command and its output. Claude Code takes it up as any message, at once while Claude is
+    /// idle, with no call to the API when it does not query.
+    /// Ref: `shouldQuery` of `SDKUserMessage` in `sdk.d.ts`
+    Append {
+        id: &'a str,
+        text: &'a str,
+        should_query: bool,
+    },
     Answer(&'a Ask, Answer),
     Interrupt {
         request_id: String,
@@ -525,6 +537,19 @@ impl Command<'_> {
                 "uuid": id,
                 "message": {"role": "user", "content": format!("/{command}")},
                 "parent_tool_use_id": null,
+            }),
+            Command::Append {
+                id,
+                text,
+                should_query,
+            } => json!({
+                "type": "user",
+                "session_id": "",
+                "uuid": id,
+                "message": {"role": "user", "content": text},
+                "parent_tool_use_id": null,
+                "origin": {"kind": "human"},
+                "shouldQuery": should_query,
             }),
             Command::Answer(ask, answer) => answer_response(ask, answer),
             Command::Interrupt { request_id } => {
@@ -1114,7 +1139,8 @@ fn read_initialize(response: Option<Value>) -> Result<Vec<Event>, String> {
 fn read_settings(response: Option<Value>) -> Result<Vec<Event>, String> {
     let settings = parse_settings(response)?;
     let errors = (!settings.errors.is_empty()).then_some(Event::SettingsErrors(settings.errors));
-    Ok([effort(settings.applied)]
+    let replies = Event::RepliesToShell(settings.effective.respond_to_bash_commands);
+    Ok([effort(settings.applied), replies]
         .into_iter()
         .chain(errors)
         .collect())
@@ -1747,6 +1773,31 @@ struct Settings {
     #[serde(default)]
     errors: Vec<SettingsError>,
     applied: Applied,
+    #[serde(default)]
+    effective: Effective,
+}
+
+/// The settings as the files set them.
+/// Ref: `effective` of `get_settings`'s response, a `Settings`, in `sdk.d.ts`
+#[derive(Deserialize)]
+struct Effective {
+    /// Whether Claude replies to a shell command the user runs, which Claude Code's `!` does
+    /// unless a file turns it off.
+    /// Ref: `respondToBashCommands` of `Settings` in `sdk.d.ts`, "Default: true"
+    #[serde(rename = "respondToBashCommands", default = "replies_by_default")]
+    respond_to_bash_commands: bool,
+}
+
+const fn replies_by_default() -> bool {
+    true
+}
+
+impl Default for Effective {
+    fn default() -> Self {
+        Effective {
+            respond_to_bash_commands: replies_by_default(),
+        }
+    }
 }
 
 /// The settings that apply to the next message.
@@ -1846,7 +1897,7 @@ struct PlanLimit {
 
 /// `text` without its escape sequences, and without the control characters other than line
 /// breaks, so it cannot move the cursor or change colors where it shows.
-fn strip_escapes(text: &str) -> String {
+pub(crate) fn strip_escapes(text: &str) -> String {
     let mut stripped = String::new();
     let mut characters = text.chars().peekable();
     while let Some(character) = characters.next() {
@@ -2115,8 +2166,24 @@ mod tests {
         let events = read_events(&line).expect("a readable line");
         assert!(matches!(
             events.as_slice(),
-            [Event::Effort(effort), Event::SettingsErrors(errors)]
+            [Event::Effort(effort), Event::RepliesToShell(true), Event::SettingsErrors(errors)]
                 if effort == "medium" && errors.len() == 1
+        ));
+    }
+
+    #[test]
+    fn the_settings_tell_whether_claude_replies_to_a_shell_command() {
+        let line = json!({
+            "type": "control_response",
+            "response": {"subtype": "success", "request_id": SETTINGS_REQUEST_ID, "response": {
+                "applied": {"effort": "medium"},
+                "effective": {"respondToBashCommands": false},
+            }},
+        });
+        let events = read_events(&line.to_string()).expect("a readable line");
+        assert!(matches!(
+            events.as_slice(),
+            [Event::Effort(_), Event::RepliesToShell(false)]
         ));
     }
 

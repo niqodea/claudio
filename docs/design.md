@@ -20,6 +20,10 @@ When Claude Code refuses a command in `claude -p`, like `/rewind`, but offers a 
 
 - Ref: <https://github.com/agentclientprotocol/claude-agent-acp>, the adapter that runs Claude Code in Zed, which offers the commands Claude Code lists save those that `terminal_slash_commands` names as bound to Claude Code's own terminal (`src/claude-code-commands.ts`), and switches the permission mode with a control request (`src/session-mode.ts`)
 
+A shell command the user runs with `:!` is the exception: `claude -p` runs one into the conversation only in Anthropic's cloud sessions, so claudio runs it itself, and hands Claude Code the messages its own `!` writes, as Claude Code Desktop hands it its bash mode.
+
+- Ref: <https://unpkg.com/@anthropic-ai/claude-agent-sdk@0.3.326/sdk.d.ts>, where `shouldQuery: false` appends a message "without triggering an assistant turn", and `resumeSessionAt` names "`shouldQuery: false` transcript appends (e.g. CCD bash mode)"
+
 So claudio leaves these out on purpose:
 
 - a view of its own for one command, where Claude Code's reply reads well enough

@@ -29,6 +29,7 @@ mod protocol;
 mod questions;
 mod render;
 mod session;
+mod shell;
 mod status;
 mod style;
 mod table;
@@ -114,6 +115,9 @@ struct Shared {
     /// What Claude Code took back out of its queue that the box has not taken yet, a key's worth
     /// each, in the order of the keys.
     withdrawn: Vec<Withdrawn>,
+    /// Whether Claude replies to a shell command the user runs, as Claude Code's settings say,
+    /// and as its `!` does by default.
+    replies_to_shell: bool,
     /// Whether Claude read a message that the user asked back before Claude Code could take it
     /// back, which the label row says until the user's next key.
     is_withdrawal_late: bool,
@@ -528,6 +532,7 @@ impl Shared {
             Event::Withdrawn(request_id) => forward(Input::Withdrawn(request_id)),
             Event::Incompatible(error) => forward(Input::Incompatible(error)),
             Event::SideAnswer { id, answer } => self.note_side_answer(&id, answer),
+            Event::RepliesToShell(replies) => self.replies_to_shell = replies,
             Event::Unsupported {
                 request_id,
                 subtype,
@@ -638,6 +643,7 @@ fn run() -> Result<Exit, String> {
         taking_back: VecDeque::new(),
         withdrawn: Vec::new(),
         is_withdrawal_late: false,
+        replies_to_shell: true,
     }));
     let (input_sender, inputs) = mpsc::channel();
 
@@ -994,6 +1000,7 @@ mod tests {
             taking_back: VecDeque::new(),
             withdrawn: Vec::new(),
             is_withdrawal_late: false,
+            replies_to_shell: true,
         }
     }
 

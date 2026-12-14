@@ -45,6 +45,7 @@ use crate::log::{self, Record};
 use crate::picker::{self, Cursor, Draft, Form, Move, Pick, question_name, request_name};
 use crate::protocol::Command;
 use crate::render::{Output, Status};
+use crate::shell;
 use crate::status;
 use crate::style::{
     ATTENTION, AWAITS_YOU, DONE_OR_ADDED, FAILED_OR_REMOVED, MARK, PLAIN, STRONG, SUBDUED,
@@ -53,7 +54,9 @@ use crate::style::{
 use crate::terminal::{Events, QuietTerminal, Settings, run_in_terminal};
 use crate::text::{Line, Span, Text, expand_tabs};
 use crate::vi::{Editor, Mode};
-use crate::wording::{EMPTY, GROUP, Hint, PART, claude_marks, parts, user_marks, with_hint};
+use crate::wording::{
+    EMPTY, GROUP, Hint, PART, claude_marks, command_text, parts, shell_end, user_marks, with_hint,
+};
 use crate::work::{Kind, Work};
 use crate::wrap;
 use crate::{Shared, Withdrawal, lock};
@@ -874,6 +877,61 @@ impl InputLine {
             // Editors end a file with a line break, which the message does not have
             let text = text.strip_suffix('\n').unwrap_or(&text);
             self.editor.replace(text);
+        }
+        Ok(())
+    }
+
+    /// Runs the shell command `command` as vim's `:!` does: on the alternate screen, under the
+    /// command as the user typed it, with the terminal handed over, then waits for a key, so the
+    /// user reads the output before the conversation comes back. Gives none when the shell
+    /// cannot start, which shows as an error.
+    pub fn run_shell(&mut self, command: &str) -> Result<Option<shell::Run>, String> {
+        let mut out = Vec::new();
+        put!(
+            out,
+            ENTER_ALTERNATE_SCREEN,
+            CLEAR_SCREEN,
+            move_to(0, 0),
+            SHOW_CURSOR
+        );
+        out.extend(format!("{}\r\n", command_text(&format!("!{command}"))).as_bytes());
+        write_out(&out)?;
+        let program = shell::user_shell();
+        let run = match shell::run(&program, command, |shell| self.run_program(shell))? {
+            Ok(run) => run,
+            Err(error) => {
+                let mut out = Vec::new();
+                put!(out, LEAVE_ALTERNATE_SCREEN);
+                write_out(&out)?;
+                let program = program.to_string_lossy();
+                self.show_error(&format!("cannot run {program}: {error}"))?;
+                return Ok(None);
+            }
+        };
+        let mut out = Vec::new();
+        put!(out, HIDE_CURSOR);
+        out.extend(format!("\r\n{}", shell_end(run.status.code())).as_bytes());
+        write_out(&out)?;
+        let waited = self.wait_for_key();
+        let mut out = Vec::new();
+        put!(out, LEAVE_ALTERNATE_SCREEN);
+        write_out(&out)?;
+        waited?;
+        Ok(Some(run))
+    }
+
+    /// Waits for a key, or for Claude Code to ask something, and takes the size of a resize
+    /// meanwhile.
+    fn wait_for_key(&mut self) -> Result<(), String> {
+        while !self.break_signal.load(Ordering::Relaxed) {
+            if !self.poll_event()? {
+                continue;
+            }
+            match self.read_event()? {
+                Event::Key(key) if key.kind == KeyEventKind::Press => break,
+                Event::WindowResized(size) => self.resize(size.cols, size.rows),
+                _ => {}
+            }
         }
         Ok(())
     }

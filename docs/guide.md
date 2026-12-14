@@ -215,6 +215,11 @@ Claude Code runs a command once Claude's turn ends, and the conversation shows t
 `/clear` shows as the boundary of the new session, as Ctrl+L does.
 `btw` and a question, like `btw why does this test fail?`, asks Claude a side question at once, during a turn too, as Claude Code's `/btw` does: Claude answers from the conversation with no tools, and neither the question nor the answer joins the conversation.
 The conversation shows them as a command and its answer, once Claude finishes the text it is writing.
+`!` and a shell command, like `!git status`, runs the command at once, during a turn too, as vim's `:!` does.
+It runs with your shell, `SHELL`, in the session's directory, on a screen of its own: you see its output as it comes, it can read what you type, and Ctrl+C stops it.
+Once it ends, any key brings back the conversation, which shows the command, like `›› :!git status`, and how it ended, with the first line of its output, and Ctrl+O shows all of it.
+Claude gets the command and its output as Claude Code's own `!` gives them, and replies to them unless `respondToBashCommands` is `false` in your settings.
+Each command runs in a shell of its own, so a `cd` lasts only for its command, and your aliases are not there.
 Claude Code hands a command it does not know to Claude, as a message.
 So Enter on a command needs a second press when the cache may be cold, as on a message.
 

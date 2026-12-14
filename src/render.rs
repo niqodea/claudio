@@ -21,7 +21,9 @@ use crate::log::{self, Record};
 use crate::markdown::{Highlighter, code_span};
 use crate::protocol::{
     Ask, AskKind, Level, Question, SettingsError, State, TaskStatus, ToolResult, ToolUse, TurnEnd,
+    strip_escapes,
 };
+use crate::shell;
 use crate::status::grouped;
 use crate::work::{Call, End, Resulted, Work};
 
@@ -98,11 +100,22 @@ pub struct Output {
     /// The lines of Claude Code's error output that wait for Claude to finish the text it
     /// writes.
     waiting_stderr: Vec<String>,
-    /// The side questions answered while Claude writes, each with its answer or why it has none.
-    waiting_side_answers: Vec<(String, Result<String, String>)>,
+    /// What the user did beside Claude's turn while Claude writes.
+    waiting_asides: Vec<Aside>,
     /// The lines of the full view after the last line of Claude Code's error output, while it
     /// ends a block that the next line of it goes on.
     stderr_end: Option<usize>,
+}
+
+/// What the user did beside Claude's turn, which shows as a command and what it gave.
+enum Aside {
+    /// A side question, with Claude's answer or why it has none.
+    SideAnswer {
+        command: String,
+        answer: Result<String, String>,
+    },
+    /// A shell command, and how it ended.
+    Shell { command: String, run: shell::Run },
 }
 
 /// What Claude does, which the marker in front of the input line shows.
@@ -177,7 +190,7 @@ impl Output {
             max_table_columns,
             highlighter: Highlighter::new(max_table_columns.get(), prose_wrap),
             waiting_stderr: Vec::new(),
-            waiting_side_answers: Vec::new(),
+            waiting_asides: Vec::new(),
             stderr_end: None,
         }
     }
@@ -794,32 +807,78 @@ impl Output {
     /// none. They wait until Claude finishes writing, as error output does, so Claude's
     /// paragraphs stay whole.
     pub fn show_side_answer(&mut self, command: &str, answer: Result<String, String>) {
+        self.show_aside(Aside::SideAnswer {
+            command: command.to_string(),
+            answer,
+        });
+    }
+
+    /// Shows the shell command the user ran with `:!`, and how it went.
+    pub fn show_shell_run(&mut self, command: &str, run: shell::Run) {
+        self.show_aside(Aside::Shell {
+            command: command.to_string(),
+            run,
+        });
+    }
+
+    /// Shows `aside` now, or once Claude finishes the text it writes, which it would cut.
+    fn show_aside(&mut self, aside: Aside) {
         if self.status == Status::Writing {
-            self.waiting_side_answers
-                .push((command.to_string(), answer));
+            self.waiting_asides.push(aside);
         } else {
-            self.push_side_answer(command, answer);
+            self.push_aside(aside);
         }
     }
 
-    /// Adds a side question and its answer as a command and its reply, and leaves what Claude
-    /// does as it was, since the answer is no part of Claude's turn. It then clears the pending
+    /// Adds what the user did beside Claude's turn, a command and what it gave, and leaves what
+    /// Claude does as it was, since it is no part of Claude's turn. It then clears the pending
     /// break and the position, as after a user's message, so what Claude writes next starts with
-    /// its own mark, and never reads as part of the answer.
-    fn push_side_answer(&mut self, command: &str, answer: Result<String, String>) {
+    /// its own mark, and never reads as part of the aside.
+    fn push_aside(&mut self, aside: Aside) {
         let status = self.status.clone();
         let has_streamed = std::mem::take(&mut self.has_streamed);
         let label = self.reply_label.take();
-        self.show_command(command);
-        match answer {
-            Ok(answer) => self.show_text_end(&answer),
-            Err(why) => self.show_notice(Notice::new(NoticeMark::Error, why.as_str())),
+        match aside {
+            Aside::SideAnswer { command, answer } => {
+                self.show_command(&command);
+                match answer {
+                    Ok(answer) => self.show_text_end(&answer),
+                    Err(why) => self.show_notice(Notice::new(NoticeMark::Error, why.as_str())),
+                }
+            }
+            Aside::Shell { command, run } => {
+                self.show_command(&command);
+                self.push_shell_run(&run);
+            }
         }
         self.has_streamed = has_streamed;
         self.status = status;
         self.reply_label = label;
         self.pending_break = None;
         self.position = Position::In(Section::Message);
+    }
+
+    /// Adds how a shell command ended, as a call's result: its first line of output on screen,
+    /// and the whole output in the full view, since the user read it as it ran.
+    fn push_shell_run(&mut self, run: &shell::Run) {
+        let output = strip_escapes(&run.output);
+        let output = output.trim_end();
+        let first = output.lines().next().unwrap_or("(no output)");
+        let more = match output.lines().count().saturating_sub(1) {
+            0 => String::new(),
+            count => format!(" (+{count} lines)"),
+        };
+        let shown = format!("{first}{more}");
+        let (mark, shown) = match (run.status.success(), run.status.code()) {
+            (true, _) => (CallMark::Succeeded, shown),
+            (false, Some(code)) => (CallMark::Failed, part(&format!("exit {code}"), &shown)),
+            (false, None) => (CallMark::Failed, part("stopped", &shown)),
+        };
+        self.begin(Section::Tools);
+        self.push_noisy(&mark.line(Span::new(shown, SUBDUED)), None);
+        for line in output.lines().skip(1) {
+            self.write_full_view_line(&Line::from(["  ".into(), Span::from(line)]));
+        }
     }
 
     pub fn has_waiting_stderr(&self) -> bool {
@@ -846,8 +905,8 @@ impl Output {
             for line in std::mem::take(&mut self.waiting_stderr) {
                 self.push_stderr(&line);
             }
-            for (command, answer) in std::mem::take(&mut self.waiting_side_answers) {
-                self.push_side_answer(&command, answer);
+            for aside in std::mem::take(&mut self.waiting_asides) {
+                self.push_aside(aside);
             }
         }
         self.status = status;
@@ -1232,6 +1291,46 @@ mod tests {
             subagent: None,
         });
         assert_eq!(output.take_lines()[0], reply_mark());
+    }
+
+    fn shell_run(output: &str, code: i32) -> shell::Run {
+        use std::os::unix::process::ExitStatusExt;
+        shell::Run {
+            output: output.to_string(),
+            status: std::process::ExitStatus::from_raw(code << 8),
+        }
+    }
+
+    #[test]
+    fn a_shell_command_shows_as_a_command_and_a_call_s_result() {
+        let mut output = output_after_message();
+        output.take_lines();
+        output.show_shell_run("!git status", shell_run("\x1b[31mone\x1b[0m\ntwo\n", 0));
+        output.show_shell_run("!false", shell_run("", 1));
+        let text: Vec<String> = output.take_lines().iter().map(Line::text).collect();
+        assert_eq!(
+            text,
+            [
+                "›› :!git status",
+                "‹‹ :!git",
+                "✓ one (+1 lines)",
+                "›› :!false",
+                "‹‹ :!false",
+                "✗ exit 1: (no output)",
+            ]
+        );
+    }
+
+    #[test]
+    fn a_shell_command_waits_for_the_text_claude_writes() {
+        let mut output = output_after_message();
+        output.show_text("One.\n\nTw");
+        output.show_shell_run("!true", shell_run("", 0));
+        output.show_text("o.\n");
+        output.show_text_end("");
+        let text: Vec<String> = output.take_lines().iter().map(Line::text).collect();
+        assert_eq!(text[1..4], ["One.", "", "Two."]);
+        assert_eq!(text[4], "›› :!true");
     }
 
     #[test]

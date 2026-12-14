@@ -100,8 +100,8 @@ pub struct Conversation<'a> {
     to_main: Sender<Input>,
     /// The shell command that runs in front of the line, by its id, which a stop stops.
     running: Option<(String, shell::Running)>,
-    /// The shell commands that run in the background, by their ids, with the sign the user wrote
-    /// them with, `!` or `&`, which only Ctrl+K stops.
+    /// The shell commands that run in the background, which only Ctrl+K stops, by their ids, with
+    /// the sign the user wrote them with, `!` or `&`.
     background: Vec<(String, char, shell::Running)>,
 }
 
@@ -375,8 +375,8 @@ impl<'a> Conversation<'a> {
     /// Starts the shell command, which the conversation shows as the user's at once, since
     /// claudio runs it and Claude Code reports nothing of it, and which tells the main thread
     /// once it ends. A command that cannot start ends at once, with the error as its output.
-    /// One in the `place` of the background starts beside the line, as `:&` asks, so that it
-    /// overtakes what waits, as a job started with `&` does in a shell.
+    /// A command with `place` `Background`, sent with `:&`, starts at once, without waiting for the
+    /// items in the line, as a command ended by `&` does in a shell.
     fn start_shell(&mut self, item: Item, place: Place) {
         let sign = match place {
             Place::Front => '!',

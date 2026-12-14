@@ -110,13 +110,13 @@ struct Shared {
     side_questions: Vec<SentCommand>,
     /// The shell command that runs, as the user wrote it, without its `!`.
     shell: Option<String>,
-    /// What the keys asked Claude Code to take back, a key each, in the order of the keys, until
-    /// the box gets it. The box gets a message only once Claude Code dropped it, rather than at
-    /// the key, since Claude can read it before the withdrawal arrives, and the box would then
-    /// hold a message Claude read, which a careless Enter sends twice.
-    taking_back: VecDeque<TakeBack>,
-    /// What Claude Code took back out of its queue that the box has not taken yet, a key's worth
-    /// each, in the order of the keys.
+    /// What Ctrl+Q asked Claude Code to take back, in the order of the presses, until it goes
+    /// back to where the user wrote it. It goes back only once Claude Code dropped it, rather than
+    /// at the key, since Claude can read a message before the withdrawal arrives, and the box
+    /// would then hold a message Claude read, which a careless Enter sends twice.
+    taking_back: VecDeque<AskedBack>,
+    /// What came back that has not gone back to where the user wrote it yet, in the order of the
+    /// keys.
     withdrawn: Vec<Withdrawn>,
     /// Whether Claude replies to a shell command the user runs, as Claude Code's settings say,
     /// and as its `!` does by default.
@@ -126,14 +126,9 @@ struct Shared {
     is_withdrawal_late: bool,
 }
 
-/// What one key asked Claude Code to take back, oldest first. An item leaves it once Claude
-/// Code takes it up, which Claude Code can tell before it answers the request.
-struct TakeBack {
-    messages: Vec<AskedBack>,
-}
-
 /// What a key asked back, which waits in Claude Code's queue until Claude Code drops it, which
-/// makes it `is_taken`, or takes it up, which takes it out of the key.
+/// makes it `is_taken`, or takes it up, which takes it out of `Shared::taking_back`, as Claude
+/// Code can tell before it answers the request.
 struct AskedBack {
     message: Item,
     is_taken: bool,
@@ -252,22 +247,15 @@ impl Shared {
         (!calls.is_empty()).then_some(MakeWay { calls })
     }
 
-    /// Takes the item `id` out of the key that asked it back, when it is there.
+    /// Takes the item `id` out of what a key asked back, when it is there.
     fn take_asked_back(&mut self, id: &str) -> Option<Item> {
-        (self.taking_back.iter_mut()).find_map(|key| {
-            let index = key
-                .messages
-                .iter()
-                .position(|asked| asked.message.id == id)?;
-            Some(key.messages.remove(index).message)
-        })
+        let index = (self.taking_back.iter()).position(|asked| asked.message.id == id)?;
+        Some(self.taking_back.remove(index)?.message)
     }
 
     /// The item `id` that a key asked back, until it goes back to where the user wrote it.
     fn asked_back(&mut self, id: &str) -> Option<&mut AskedBack> {
-        (self.taking_back.iter_mut())
-            .flat_map(|key| key.messages.iter_mut())
-            .find(|asked| asked.message.id == id)
+        (self.taking_back.iter_mut()).find(|asked| asked.message.id == id)
     }
 
     /// Puts the side question `id`, which the user asked, among those Claude has yet to answer.
@@ -377,32 +365,18 @@ impl Shared {
             return None;
         }
         let id = item.id.clone();
-        self.ask_back(vec![item]);
+        self.taking_back.push_back(AskedBack {
+            message: item,
+            is_taken: false,
+        });
         Some(id)
     }
 
-    /// Puts `items`, which claudio asks Claude Code to drop, into a take-back of one key.
-    fn ask_back(&mut self, items: Vec<Item>) {
-        let messages = (items.into_iter())
-            .map(|message| AskedBack {
-                message,
-                is_taken: false,
-            })
-            .collect();
-        self.taking_back.push_back(TakeBack { messages });
-    }
-
-    /// Gives back what each key took back, oldest first, once every item the key asked back
-    /// left Claude Code's queue, key by key in the order of the keys.
+    /// Gives back what the keys took back, in the order of the keys, as far as Claude Code
+    /// dropped it, so an undo of the box takes out one key's item at a time.
     fn release_withdrawn(&mut self) {
-        while let Some(key) = self.taking_back.front() {
-            if key.messages.iter().any(|asked| !asked.is_taken) {
-                return;
-            }
-            let Some(key) = self.taking_back.pop_front() else {
-                return;
-            };
-            for asked in key.messages {
+        while (self.taking_back.front()).is_some_and(|asked| asked.is_taken) {
+            if let Some(asked) = self.taking_back.pop_front() {
                 self.withdrawn.push(Withdrawn {
                     text: asked.message.text,
                     kind: asked.message.kind,

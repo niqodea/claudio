@@ -51,8 +51,8 @@ impl Queue {
     /// Takes what goes on now, which then holds the line until it is done, and nothing while
     /// the line is held. The messages that wait next to each other go as one, joined by line
     /// breaks, and a message goes on too while the one before it waits in Claude Code, which
-    /// joins them itself as it takes them up. Each gets a new id, since one that came back after
-    /// a stop went with another.
+    /// joins them itself as it takes them up. Each gets a new id, since an item a stop brought
+    /// back may have gone to Claude Code under its old id, joined with other messages.
     pub fn take_ready(&mut self) -> Vec<Item> {
         let mut ready = Vec::new();
         while !self.is_held {

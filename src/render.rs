@@ -828,7 +828,8 @@ impl Output {
         });
     }
 
-    /// Shows `aside` now, or once Claude finishes the text it writes, which it would cut.
+    /// Shows `aside` now, or once Claude finishes the text it writes, since showing it earlier
+    /// would split that text.
     fn show_aside(&mut self, aside: Aside) {
         if self.status == Status::Writing {
             self.waiting_asides.push(aside);
@@ -853,7 +854,8 @@ impl Output {
                     Err(why) => self.show_notice(Notice::new(NoticeMark::Error, why.as_str())),
                 }
             }
-            // How the command ended answers the command, not Claude, so its mark says so
+            // Mark the line with the command's name rather than Claude's, since Claude did not
+            // write it
             Aside::Shell { command, run } => {
                 let name = command.split_whitespace().next().unwrap_or_default();
                 self.reply_label = Some(command_text(name));

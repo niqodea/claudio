@@ -66,8 +66,8 @@ impl Running {
 /// Starts `command` with `shell`, which reads only the files it reads for every script, like
 /// zsh's `.zshenv`, so the aliases of the user's interactive shell are not there, where Claude
 /// Code's `!` gets them from its snapshot of that shell. The command runs in the session's
-/// directory, in a process group of its own, with no input, so a command that asks for input
-/// gets the end of it rather than waiting for good, as Claude Code's `!` runs it. What it writes
+/// directory, in a process group of its own, with no input, so a command that reads input reads
+/// end-of-file at once instead of waiting forever, as Claude Code's `!` runs it. What it writes
 /// to its output and error output, together and in order, goes to `ended` with how it ended.
 ///
 /// # Errors

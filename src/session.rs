@@ -20,7 +20,7 @@ use crate::questions::{Questions, Sent};
 use crate::queue::{Item, Kind};
 use crate::shell;
 use crate::termination::Termination;
-use crate::{Shared, Withdrawal, Withdrawn, lock};
+use crate::{Shared, Withdrawn, lock};
 
 /// How to make way for a message that waits behind calls that run in the foreground: move the
 /// `calls` to the background, where they go on. Claude Code then gives each call a result that
@@ -488,7 +488,6 @@ impl<'a> Conversation<'a> {
                 Sent::Kept(text) => {
                     (lock(&self.session.shared).withdrawn).push(Withdrawn {
                         text,
-                        withdrawal: Withdrawal::Answers,
                         kind: Kind::Message,
                     });
                     questions.open()

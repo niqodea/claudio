@@ -697,8 +697,7 @@ impl InputLine {
         keys::Stakes {
             text,
             held: shared.context.held(Instant::now()),
-            // A shell command that runs is as much the user's work at hand as Claude's, which
-            // Ctrl+C stops with it
+            // Ctrl+C stops a running shell command too, so it counts as work
             is_working: shared.output.status() != Status::Idle || shared.shell.is_some(),
             background,
             queued,
@@ -2501,7 +2500,6 @@ mod tests {
     fn a_popped_message_goes_above_the_box_to_go_on() {
         let taken = |text: &str| crate::Withdrawn {
             text: text.to_string(),
-            withdrawal: crate::Withdrawal::Pop,
             kind: ItemKind::Message,
         };
         let mut editor = Editor::new("draft");

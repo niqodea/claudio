@@ -129,7 +129,6 @@ struct Shared {
 /// What one key asked Claude Code to take back, oldest first. An item leaves it once Claude
 /// Code takes it up, which Claude Code can tell before it answers the request.
 struct TakeBack {
-    withdrawal: Withdrawal,
     messages: Vec<AskedBack>,
 }
 
@@ -146,22 +145,10 @@ struct SentCommand {
     command: String,
 }
 
-/// The key that asks Claude Code to take queued messages back into the box, which decides where
-/// the box puts the cursor once it gets them.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Withdrawal {
-    /// Ctrl+Q, which takes the newest item back for the user to go on writing it.
-    Pop,
-    /// Enter on a request Claude Code withdrew, which takes what the user picked and wrote on it
-    /// to the box, so the user can send it as a message.
-    Answers,
-}
-
 /// What goes back for one key to where the user wrote it: a popped message or the answers of a
 /// withdrawn request to the box, and a popped command to the command line.
 pub struct Withdrawn {
     pub text: String,
-    pub withdrawal: Withdrawal,
     pub kind: Kind,
 }
 
@@ -385,29 +372,24 @@ impl Shared {
         if !is_sent {
             self.withdrawn.push(Withdrawn {
                 text: item.text,
-                withdrawal: Withdrawal::Pop,
                 kind: item.kind,
             });
             return None;
         }
         let id = item.id.clone();
-        self.ask_back(vec![item], Withdrawal::Pop);
+        self.ask_back(vec![item]);
         Some(id)
     }
 
-    /// Puts `items`, which claudio asks Claude Code to drop, into a take-back of the key that
-    /// `withdrawal` names.
-    fn ask_back(&mut self, items: Vec<Item>, withdrawal: Withdrawal) {
+    /// Puts `items`, which claudio asks Claude Code to drop, into a take-back of one key.
+    fn ask_back(&mut self, items: Vec<Item>) {
         let messages = (items.into_iter())
             .map(|message| AskedBack {
                 message,
                 is_taken: false,
             })
             .collect();
-        self.taking_back.push_back(TakeBack {
-            withdrawal,
-            messages,
-        });
+        self.taking_back.push_back(TakeBack { messages });
     }
 
     /// Gives back what each key took back, oldest first, once every item the key asked back
@@ -423,7 +405,6 @@ impl Shared {
             for asked in key.messages {
                 self.withdrawn.push(Withdrawn {
                     text: asked.message.text,
-                    withdrawal: key.withdrawal,
                     kind: asked.message.kind,
                 });
             }
@@ -1104,10 +1085,10 @@ mod tests {
             .flat_map(|line| read_events(line).expect("a readable line"))
             .collect();
         note_all(&mut shared, events);
-        let withdrawn: Vec<(&str, Withdrawal)> = (shared.withdrawn.iter())
-            .map(|message| (message.text.as_str(), message.withdrawal))
+        let withdrawn: Vec<&str> = (shared.withdrawn.iter())
+            .map(|message| message.text.as_str())
             .collect();
-        assert_eq!(withdrawn, [("second", Withdrawal::Pop)]);
+        assert_eq!(withdrawn, ["second"]);
         assert!(shared.is_withdrawal_late);
         assert_eq!(shared.line.ids().len(), 0);
         let lines: Vec<String> = (shared.output.take_lines().iter())

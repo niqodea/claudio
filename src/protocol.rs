@@ -426,10 +426,10 @@ pub enum Command<'a> {
         id: &'a str,
         command: &'a str,
     },
-    /// Appends a message of the user's, made of `texts`, that Claude reads with the next one,
-    /// unless it `should_query`, which reads it as a message, as Claude Code's own `!` appends a
-    /// shell command and its output. Claude Code takes it up as any message, at once while Claude is
-    /// idle, with no call to the API when it does not query.
+    /// Appends a message of the user's, made of `texts`, as Claude Code's own `!` appends a shell
+    /// command and its output. With `should_query`, Claude replies to it; without, Claude Code
+    /// makes no call to the API, and Claude reads it with the next message. Claude Code takes it
+    /// up as any message, at once while Claude is idle.
     /// Ref: `shouldQuery` of `SDKUserMessage` in `sdk.d.ts`
     Append {
         id: &'a str,

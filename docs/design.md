@@ -94,7 +94,7 @@ Codex delivers each queued message as a turn of its own instead, and users of Cl
 
 **A shell command reaches Claude with its output.**
 claudio runs the command itself, as `src/shell.rs` tells, and hands Claude Code the command and its output once it ended, in the messages Claude Code's own `!` writes then.
-Claude reads a command it gets without its output as a request, and runs it itself, which a claudio that handed the command over first showed.
+Claude reads a command it gets without its output as a request, and runs it itself.
 How claudio hands them over is in "What claudio takes on".
 
 **A stop holds the line.**

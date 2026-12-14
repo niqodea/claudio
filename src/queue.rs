@@ -171,7 +171,7 @@ impl Queue {
         Some((item, true))
     }
 
-    /// The ids of what can still be taken back, oldest first.
+    /// The ids of what can still be popped, oldest first.
     pub fn ids(&self) -> Vec<String> {
         (self.sent.iter().chain(&self.waiting))
             .map(|item| item.id.clone())

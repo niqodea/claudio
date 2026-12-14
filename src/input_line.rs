@@ -560,7 +560,8 @@ impl InputLine {
     ) -> Result<Option<Outcome<(), R::Effect>>, String> {
         let text = self.sent_text();
         let (background, queued) = (self.background(), lock(&self.shared).queued_ids());
-        let effect = reading.effect(action, self.stakes(&text, &background, &queued));
+        let shells = lock(&self.shared).background_shells.clone();
+        let effect = reading.effect(action, self.stakes(&text, &background, &queued, &shells));
         self.pass(key, action, effect)
     }
 
@@ -632,7 +633,8 @@ impl InputLine {
                 | SessionKey::Clear
                 | SessionKey::Down
                 | SessionKey::Up
-                | SessionKey::Pop,
+                | SessionKey::Pop
+                | SessionKey::Background,
             )
             | Action::Send
             | Action::Run
@@ -686,12 +688,14 @@ impl InputLine {
     }
 
     /// What the session holds that a press can lose, with `text` that Enter sends, the tasks in
-    /// the `background` and the `queued` messages.
+    /// the `background`, the `queued` messages and the user's shell commands in the background,
+    /// `shells`.
     fn stakes<'a>(
         &self,
         text: &'a str,
         background: &'a [String],
         queued: &'a [String],
+        shells: &'a [String],
     ) -> keys::Stakes<'a> {
         let shared = lock(&self.shared);
         keys::Stakes {
@@ -703,6 +707,8 @@ impl InputLine {
             queued,
             is_clear_pending: shared.is_clear_pending(),
             held_items: shared.line.held(),
+            is_shell_running: shared.shell.is_some(),
+            background_shells: shells,
         }
     }
 
@@ -719,7 +725,8 @@ impl InputLine {
         let phase = lock(&self.shared).phase.clone();
         let text = self.sent_text();
         let (background, queued) = (self.background(), lock(&self.shared).queued_ids());
-        let stakes = self.stakes(&text, &background, &queued);
+        let shells = lock(&self.shared).background_shells.clone();
+        let stakes = self.stakes(&text, &background, &queued, &shells);
         self.gate.drop_lost(&phase, stakes);
     }
 
@@ -1545,7 +1552,7 @@ impl InputLine {
         let activity = Line::from([
             running_indicator('A', shared.work.running_subagents(None)),
             " ".into(),
-            running_indicator('B', commands),
+            running_indicator('B', commands + shared.background_shells.len()),
         ]);
         let waits_on = waits_on(
             self.gate.hint(),
@@ -2429,11 +2436,14 @@ fn wait(shared: &Shared) -> Wait {
     )
 }
 
-/// What Claude does, none while it waits for the user, which names a call by `work`, or else
-/// the `shell` command that runs, then how many items wait in the line, with the key that takes
-/// one back, only while some do, since none wait nearly always. A line that a stop `held` says
-/// so first, with how to let it go on, whatever Claude does, since nothing the user sends goes
-/// until they do.
+/// What runs and what waits, each followed by the key that acts on it, so a hint needs no
+/// object: what Claude does, none while it waits for the user, which names a call by `work`,
+/// then the user's `shell` command that runs in front of the line, by its first word, then how
+/// many items wait in the line, only while some do, since none wait nearly always. A line that a
+/// stop `held` says so alone, with how to let it go on, since nothing the user sends goes until
+/// they do.
+/// Ref: <https://www.nngroup.com/articles/gestalt-proximity/>, on items close together read as
+/// belonging together
 fn describe_work(
     output: &Output,
     work: &Work,
@@ -2441,18 +2451,16 @@ fn describe_work(
     queued: usize,
     held: usize,
 ) -> Option<String> {
-    let takes_back = Hint::new(SessionKey::Pop.key(), "takes back");
+    let pops = Hint::new(SessionKey::Pop.key(), "pops").to_string();
     if held > 0 {
         return Some(parts(&[
             format!("{held} held"),
-            "Enter on an empty box sends them".to_string(),
-            takes_back.to_string(),
+            "Enter on empty box sends".to_string(),
+            pops,
         ]));
     }
-    let doing = match output.status() {
-        Status::Idle => {
-            shell.map(|shell| format!("running {}", command_text(&format!("!{shell}"))))
-        }
+    let claude = match output.status() {
+        Status::Idle => None,
         Status::Working => Some("working".to_string()),
         Status::Writing if output.has_waiting_stderr() => {
             Some("writing, stderr waiting".to_string())
@@ -2462,17 +2470,22 @@ fn describe_work(
         Status::Checking { tool, call } => {
             Some(format!("checking {}", work.name_call(&tool, &call)))
         }
-    }?;
-    Some(if queued == 0 {
-        doing
-    } else {
-        parts(&[doing, format!("{queued} queued"), takes_back.to_string()])
-    })
+    };
+    let shell = shell.map(|shell| {
+        let name = shell.split_whitespace().next().unwrap_or_default();
+        let backgrounds = Hint::new(SessionKey::Background.key(), "backgrounds");
+        parts(&[
+            format!("running {}", command_text(&format!("!{name}"))),
+            backgrounds.to_string(),
+        ])
+    });
+    let queue = (queued > 0).then(|| parts(&[format!("{queued} queued"), pops]));
+    let described: Vec<String> = [claude, shell, queue].into_iter().flatten().collect();
+    (!described.is_empty()).then(|| parts(&described))
 }
 
-/// Puts the messages taken back into the box, each above its text: a popped one with the cursor
-/// after it, to go on writing it, and those a stop took back with the cursor on the first column
-/// in normal mode.
+/// Puts popped messages into the box, each above its text, with the cursor after it, to go on
+/// writing it.
 fn put_back(editor: &mut Editor, withdrawn: &[crate::Withdrawn]) {
     for message in withdrawn {
         editor.put_above(&message.text);
@@ -2547,10 +2560,10 @@ mod tests {
             crate::text::Wrap::Edge,
         );
         let work = Work::default();
-        assert_eq!(describe_work(&output, &work, None, 2, 0), None);
+        assert_eq!(describe_work(&output, &work, None, 0, 0), None);
         assert_eq!(
-            describe_work(&output, &work, Some("npm test"), 0, 0).as_deref(),
-            Some("running :!npm test")
+            describe_work(&output, &work, Some("npm test"), 1, 0).as_deref(),
+            Some("running :!npm · Ctrl+Z backgrounds · 1 queued · Ctrl+Q pops")
         );
         output.show_message("hello");
         assert_eq!(
@@ -2559,11 +2572,11 @@ mod tests {
         );
         assert_eq!(
             describe_work(&output, &work, None, 2, 0).as_deref(),
-            Some("working · 2 queued · Ctrl+Q takes back")
+            Some("working · 2 queued · Ctrl+Q pops")
         );
         assert_eq!(
             describe_work(&output, &work, None, 3, 3).as_deref(),
-            Some("3 held · Enter on an empty box sends them · Ctrl+Q takes back")
+            Some("3 held · Enter on empty box sends · Ctrl+Q pops")
         );
     }
 

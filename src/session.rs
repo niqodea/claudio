@@ -98,8 +98,10 @@ pub struct Conversation<'a> {
     request_count: u64,
     /// How a shell command tells the main thread that it ended.
     to_main: Sender<Input>,
-    /// The shell command that runs, which a stop stops.
-    running: Option<shell::Running>,
+    /// The shell command that runs in front of the line, by its id, which a stop stops.
+    running: Option<(String, shell::Running)>,
+    /// The shell commands that run in the background, by their ids, which only Ctrl+K stops.
+    background: Vec<(String, shell::Running)>,
 }
 
 impl<'a> Conversation<'a> {
@@ -125,6 +127,7 @@ impl<'a> Conversation<'a> {
             request_count: 0,
             to_main,
             running: None,
+            background: Vec::new(),
         }
     }
 
@@ -265,6 +268,7 @@ impl<'a> Conversation<'a> {
             }
             OnMessage::Stop(stop) => self.stop_turn(stop, questions)?,
             OnMessage::Pop(_) => self.pop()?,
+            OnMessage::Background => self.move_shell_to_background()?,
             // Stopping is all a forced clear needs: a held clear goes once its tasks end, and a
             // sent one once the turn ends
             OnMessage::Kill { stop, tasks } | OnMessage::ForceClear { stop, tasks } => {
@@ -272,6 +276,12 @@ impl<'a> Conversation<'a> {
                     self.stop_turn(stop, questions)?;
                 }
                 for task_id in tasks {
+                    if let Some((_, running)) =
+                        (self.background.iter()).find(|(id, _)| id == task_id)
+                    {
+                        running.stop();
+                        continue;
+                    }
                     let request_id = self.next_request_id();
                     self.send(&Command::StopTask {
                         request_id,
@@ -371,7 +381,7 @@ impl<'a> Conversation<'a> {
         });
         match started {
             Ok(running) => {
-                self.running = Some(running);
+                self.running = Some((item.id, running));
                 lock(&self.session.shared).shell = Some(text);
             }
             Err(error) => {
@@ -391,10 +401,17 @@ impl<'a> Conversation<'a> {
     /// Seen with Claude Code: Claude reads a command it gets without its output as a request,
     /// and runs it itself, so the command never goes before its output
     fn end_shell(&mut self, item: &Item, run: shell::Run) -> Result<(), String> {
-        self.running = None;
+        let was_in_front = (self.running.as_ref()).is_some_and(|(id, _)| *id == item.id);
+        if was_in_front {
+            self.running = None;
+        }
+        self.background.retain(|(id, _)| *id != item.id);
         let (texts, replies) = {
             let mut shared = lock(&self.session.shared);
-            shared.shell = None;
+            if was_in_front {
+                shared.shell = None;
+            }
+            shared.background_shells.retain(|id| *id != item.id);
             let replies = shared.replies_to_shell && run.status.code().is_some();
             let mut texts = shell::input_messages(&item.text, replies);
             texts.push(shell::result_message(&run));
@@ -511,7 +528,10 @@ impl<'a> Conversation<'a> {
     /// program's in the terminal, since the user has nothing more to say.
     fn end_input(mut self, questions: &mut Questions) -> Result<Option<Ending<'a>>, String> {
         self.refuse_questions(questions)?;
-        if let Some(running) = &self.running {
+        if let Some((_, running)) = &self.running {
+            running.stop();
+        }
+        for (_, running) in &self.background {
             running.stop();
         }
         let Conversation {
@@ -553,10 +573,26 @@ impl<'a> Conversation<'a> {
                 message_id: &item.id,
             })?;
         }
-        if let Some(running) = &self.running {
+        if let Some((_, running)) = &self.running {
             running.stop();
         }
         Ok(())
+    }
+
+    /// Moves the shell command in front of the line to the background, where it goes on, and
+    /// lets what waits behind it go on.
+    fn move_shell_to_background(&mut self) -> Result<(), String> {
+        let Some((id, running)) = self.running.take() else {
+            return Ok(());
+        };
+        {
+            let mut shared = lock(&self.session.shared);
+            shared.shell = None;
+            shared.background_shells.push(id.clone());
+            shared.line.finish(&id, Kind::Shell);
+        }
+        self.background.push((id, running));
+        self.flush()
     }
 
     /// Takes the newest item back to where the user wrote it, asking Claude Code to drop it when

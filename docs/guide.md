@@ -117,7 +117,7 @@ A setting claudio does not know, or a 0, stops claudio with an error that names 
 Keys come in two kinds.
 
 **Session keys** act on the session.
-Session keys work the same in every vi mode. Ctrl+E changes your text through your editor, and Ctrl+Q takes back what you sent:
+Session keys work the same in every vi mode. Ctrl+E changes your text through your editor, and Ctrl+Q pops what you sent:
 
 | Key    | Action                                                   |
 | ------ | -------------------------------------------------------- |
@@ -131,7 +131,8 @@ Session keys work the same in every vi mode. Ctrl+E changes your text through yo
 | Ctrl+Y | opens the questions Claude asks, or goes back from them  |
 | Ctrl+N | moves down the options, among the questions              |
 | Ctrl+P | moves up the options, among the questions                |
-| Ctrl+Q | takes the newest queued message back into the box        |
+| Ctrl+Q | pops the newest of what you sent that waits              |
+| Ctrl+Z | moves your running `:!` to the background                |
 
 **Every other key works on your text.**
 Enter sends your text, and the other keys edit your text as vi does.
@@ -350,15 +351,17 @@ Messages that wait next to each other go as one, joined by line breaks, and get 
 The conversation shows a message once Claude reads it, as Claude Code tells it: at once while Claude is idle.
 A message you send while Claude thinks or writes waits in Claude Code's queue, and Claude reads it beside the next call's result, or once Claude is idle.
 A command runs once Claude is idle.
-While something waits, the label row counts it, like `2 queued · Ctrl+Q takes back`.
+While something waits, the label row counts it, like `2 queued · Ctrl+Q pops`.
 
-Ctrl+Q takes back the newest of what waits: a message into the box, on the lines above your text, with the cursor after it in insert mode, and a command onto the command line.
-Each press takes back the next newest.
-A shell command that runs cannot come back, and Ctrl+C stops it instead.
+Ctrl+Q pops the newest of what waits: a message into the box, on the lines above your text, with the cursor after it in insert mode, and a command onto the command line.
+Each press pops the next newest.
+A shell command that runs cannot be popped: Ctrl+C stops it, and Ctrl+Z moves it to the background, where it goes on and what waits behind it goes on too.
+While it runs, the label row shows the key, like `running :!npm · Ctrl+Z backgrounds`, since your message waits for it, while a call of Claude's moves to the background by itself when you send a message.
+Claude gets its output once it ends, wherever it ran, and `B` counts it while it runs in the background, which Ctrl+K stops.
 Enter sends what the box holds as one message.
 
 A key that stops Claude, like Ctrl+C, Ctrl+K or Ctrl+L, holds what waits: nothing of it goes, and what you send meanwhile joins it, in order.
-The label row says so in orange, like `3 held · Enter on an empty box sends them · Ctrl+Q takes back`.
+The label row says so in orange, like `3 held · Enter on empty box sends · Ctrl+Q pops`.
 Enter on an empty box sends what is held, on its second press, which the label row asks for with `Enter again sends 3 held`.
 
 When Claude read a message before it could come back, the label row says `already sent` until your next key.

@@ -244,8 +244,8 @@ pub struct View {
     pub sends_at_once: bool,
 }
 
-/// What a session key does. `Edit` changes the text through the user's editor, and `Pop` and
-/// the keys that stop Claude's turn add queued messages to it.
+/// What a session key does. `Edit` changes the text through the user's editor, and `Pop` puts
+/// back what the user sent.
 #[derive(Debug, PartialEq, Clone, Copy)]
 pub enum SessionKey {
     /// Ctrl+C: stops Claude's turn, refusing what Claude asks. While a clear or the end waits, it
@@ -280,23 +280,29 @@ pub enum SessionKey {
     Down,
     /// Ctrl+P: moves up the options, like `Down`.
     Up,
-    /// Ctrl+Q: takes the newest message that waits in Claude Code's queue back into the box,
-    /// above the text, with the cursor after it in insert mode, to go on writing it. Each press
-    /// takes the next newest, so the box keeps the messages in the order they were sent. Codex
-    /// takes back the newest queued message with a key too, and Claude Code takes back all of
-    /// them at once, while one at a time leaves the older ones queued when only the last needs a
-    /// change.
+    /// Ctrl+Q: pops the newest item that waits back to where the user wrote it, a message into
+    /// the box, above the text, with the cursor after it in insert mode, to go on writing it.
+    /// Each press pops the next newest, so the box keeps the messages in the order they were
+    /// sent. Codex pops the newest queued message with a key too, and Claude Code takes back all
+    /// of them at once, while one at a time leaves the older ones queued when only the last needs
+    /// a change.
     /// Ref: <https://git.halfakop.ru/rad/codex/src/commit/a5d0757ed15b4b53c216510c5bcfa4ecf3ca196e>,
     /// Codex's key that pops "the most recent" queued message "back into the editor"
     /// Ref: <https://code.claude.com/docs/en/interactive-mode>, Claude Code's Up on queued
     /// messages
     Pop,
+    /// Ctrl+Z: moves the shell command that runs to the background, where it goes on, so what
+    /// the user sent after it goes on too, as Ctrl+Z takes the job in the foreground out of the
+    /// way in a shell. Claude Code moves its own `!` to the background with Ctrl+B, which moves
+    /// left in insert mode here, as in readline.
+    /// Ref: <https://www.gnu.org/software/bash/manual/html_node/Job-Control-Basics.html>
+    Background,
 }
 
 impl SessionKey {
     /// Every session key. A pressed key is looked up only among these, so pressing the key of a
     /// variant missing here does nothing.
-    const ALL: [SessionKey; 11] = [
+    const ALL: [SessionKey; 12] = [
         SessionKey::Stop,
         SessionKey::Kill,
         SessionKey::End,
@@ -308,6 +314,7 @@ impl SessionKey {
         SessionKey::Down,
         SessionKey::Up,
         SessionKey::Pop,
+        SessionKey::Background,
     ];
 
     /// Ctrl with a letter. This match is the only place a session key's binding is written.
@@ -324,6 +331,7 @@ impl SessionKey {
             SessionKey::Down => 'n',
             SessionKey::Up => 'p',
             SessionKey::Pop => 'q',
+            SessionKey::Background => 'z',
         };
         KeyEvent::new(KeyCode::Char(letter), Modifiers::CONTROL)
     }
@@ -380,13 +388,17 @@ pub struct Stakes<'a> {
     pub is_working: bool,
     /// The ids of the tasks that run in the background.
     pub background: &'a [String],
-    /// The ids of the messages that wait in Claude Code's queue and that no key asked back yet,
+    /// The ids of what the user sent that waits and that no key popped yet,
     /// oldest first.
     pub queued: &'a [String],
     /// Whether a clear the user asked for has not reached the new session yet.
     pub is_clear_pending: bool,
     /// How many items a stop holds in the line, as `queue.rs` tells.
     pub held_items: usize,
+    /// Whether a shell command of the user's runs in front of the line.
+    pub is_shell_running: bool,
+    /// The ids of the user's shell commands that run in the background.
+    pub background_shells: &'a [String],
 }
 
 impl Stakes<'_> {
@@ -427,6 +439,8 @@ pub enum OnMessage {
     Pop(String),
     /// Enter on an empty box while a stop holds the line, which lets this many items go on.
     Release(usize),
+    /// Ctrl+Z, which moves the user's shell command that runs to the background.
+    Background,
     /// Stops everything that runs: the turn that runs, if any, as `stop` says, and the tasks
     /// that run in the background, by their ids, never none, since with none it is a `Stop`.
     Kill {
@@ -572,7 +586,8 @@ impl Effect for OnMessage {
                 ..
             })
             | OnMessage::ForceClear { .. }
-            | OnMessage::Pop(_) => None,
+            | OnMessage::Pop(_)
+            | OnMessage::Background => None,
             OnMessage::Release(count) => Some(format!("sends {count} held")),
             OnMessage::Kill { stop, tasks } => {
                 Some(kill_loss(stop.as_ref().map(|stop| stop.how), tasks.len()))
@@ -688,13 +703,18 @@ impl Reading for Writing {
                 })
             }
             Action::Session(SessionKey::Stop) => turn_stop.map(OnMessage::Stop),
-            Action::Session(SessionKey::Kill) if stakes.background.is_empty() => {
+            Action::Session(SessionKey::Kill)
+                if stakes.background.is_empty() && stakes.background_shells.is_empty() =>
+            {
                 turn_stop.map(OnMessage::Stop)
             }
             Action::Session(SessionKey::Kill) => Some(OnMessage::Kill {
                 stop: turn_stop,
-                tasks: stakes.background.to_vec(),
+                tasks: [stakes.background, stakes.background_shells].concat(),
             }),
+            Action::Session(SessionKey::Background) => {
+                stakes.is_shell_running.then_some(OnMessage::Background)
+            }
             Action::Session(SessionKey::End) => Some(OnMessage::End(stakes.wait())),
             // A context that holds nothing yet has nothing to clear, and one that a clear waits for
             // clears then
@@ -757,7 +777,8 @@ impl Reading for Answering {
                 | SessionKey::Questions
                 | SessionKey::Down
                 | SessionKey::Up
-                | SessionKey::Pop,
+                | SessionKey::Pop
+                | SessionKey::Background,
             )
             | Action::Send
             | Action::Run
@@ -797,7 +818,8 @@ impl Reading for Ending {
                 | SessionKey::Questions
                 | SessionKey::Down
                 | SessionKey::Up
-                | SessionKey::Pop,
+                | SessionKey::Pop
+                | SessionKey::Background,
             )
             | Action::Send
             | Action::Run
@@ -950,7 +972,10 @@ pub fn action(phase: &Phase, key: &KeyEvent, input: Input) -> Action {
             Action::Session(session_key)
         }
         (Phase::Ending(_), _)
-        | (Phase::Answering(_), Some(SessionKey::Clear | SessionKey::Pop))
+        | (
+            Phase::Answering(_),
+            Some(SessionKey::Clear | SessionKey::Pop | SessionKey::Background),
+        )
         | (Phase::Writing(Writing { waiting: 0 }), Some(SessionKey::Questions))
         | (Phase::Writing(_), Some(SessionKey::Down | SessionKey::Up)) => Action::Ignore,
         (_, Some(SessionKey::End)) if !input.is_empty => Action::Ignore,
@@ -1135,6 +1160,8 @@ mod tests {
         queued: &[],
         is_clear_pending: false,
         held_items: 0,
+        is_shell_running: false,
+        background_shells: &[],
     };
 
     const COLD: Stakes = Stakes {
@@ -1536,6 +1563,36 @@ mod tests {
             Some(OnMessage::Stop(Stopping {
                 how: TurnStop::Refuse(2),
             }))
+        );
+    }
+
+    #[test]
+    fn ctrl_z_moves_a_shell_command_that_runs_to_the_background_and_does_nothing_else() {
+        let background = Action::Session(SessionKey::Background);
+        let running = Stakes {
+            is_shell_running: true,
+            ..WARM
+        };
+        assert_eq!(
+            Writing { waiting: 0 }.effect(background, running),
+            Some(OnMessage::Background)
+        );
+        assert_eq!(Writing { waiting: 0 }.effect(background, WARM), None);
+    }
+
+    #[test]
+    fn ctrl_k_stops_the_shell_commands_in_the_background_too() {
+        let shells = ["s".to_string()];
+        let stakes = Stakes {
+            background_shells: &shells,
+            ..WARM
+        };
+        assert_eq!(
+            Writing { waiting: 0 }.effect(Action::Session(SessionKey::Kill), stakes),
+            Some(OnMessage::Kill {
+                stop: None,
+                tasks: shells.to_vec(),
+            })
         );
     }
 

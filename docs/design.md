@@ -61,7 +61,7 @@ Everything the user sends, a message, a command of Claude Code's or a shell comm
 A message and a command go to Claude Code, and a shell command to the user's shell.
 What comes after an item waits until the item is done, which is when it took effect: a message once Claude read it, a command once it ran, and a shell command once it ended.
 Messages that wait next to each other go as one.
-The user can take back the newest item until its handler starts on it, and a stop holds the whole line until the user lets it go on.
+The user can pop the newest item until its handler starts on it, and a stop holds the whole line until the user lets it go on.
 `src/queue.rs` keeps the line, and each rule below gives its reason.
 
 **The order is the order sent, across kinds.**
@@ -107,9 +107,16 @@ Enter on an empty box lets the line go on, on its second press, since a second E
 - Ref: <https://forge.lthn.ai/core/core-agent-ide/commit/f2603a4e505ba3f0c682ee44d2d6c99daf3a1c5c>, Codex's Esc, which takes queued messages back into the composer, as Codex queues no shell command
 - Ref: <https://docs.warp.dev/agents/local-agents/interacting-with-agents/prompt-queueing/>, Warp, which never queues a shell command
 
-**The newest item comes back to where the user wrote it.**
-Ctrl+Q takes back the newest item, a message into the box and a command onto the command line, as long as its handler has not started on it: Claude Code drops an item it holds, of any kind, until it takes it up.
-A shell command starts as it reaches the front, so only one that waits behind another can come back, and one that runs is stopped instead.
+**A pop puts the newest item back where the user wrote it.**
+Ctrl+Q pops the newest item, a message into the box and a command onto the command line, as long as its handler has not started on it: Claude Code drops an item it holds, of any kind, until it takes it up.
+A shell command starts as it reaches the front, so only one that waits behind another can be popped, and one that runs is stopped, or moved out of the way with Ctrl+Z.
+
+**A shell command that runs holds the line until it ends, or until the user moves it to the background.**
+Claude's own calls move to the background by themselves when the user sends a message, since a message steers Claude's work rather than asking about the call's output.
+A shell command the user ran keeps its place instead, since a message sent after it is usually about its output, like `fix what fails` after `!npm test`.
+So the label row shows the key that moves it, Ctrl+Z, for as long as it runs, as a shell shows a job in the foreground, while Claude's calls show none.
+
+- Ref: <https://www.gnu.org/software/bash/manual/html_node/Job-Control-Basics.html>, where Ctrl+Z takes the foreground job out of the way, and `bg` lets it go on in the background
 
 - Ref: `SDKControlCancelAsyncMessageRequest` in `sdk.d.ts`, which "drops a pending async user message from the command queue by uuid"
 - Ref: <https://ampcode.com/docs/cli/keybindings>, Amp, which edits a queued message with the arrows

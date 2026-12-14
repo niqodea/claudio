@@ -108,9 +108,11 @@ struct Shared {
     line: Queue,
     /// The side questions the user asked that Claude has not answered yet.
     side_questions: Vec<SentCommand>,
-    /// The shell command that runs, as the user wrote it, without its `!`.
+    /// The shell command that runs in front of the line, as the user wrote it, without its `!`.
     shell: Option<String>,
-    /// What Ctrl+Q asked Claude Code to take back, in the order of the presses, until it goes
+    /// The ids of the user's shell commands that run in the background, after Ctrl+Z.
+    background_shells: Vec<String>,
+    /// What Ctrl+Q popped that Claude Code still holds, in the order of the presses, until it goes
     /// back to where the user wrote it. It goes back only once Claude Code dropped it, rather than
     /// at the key, since Claude can read a message before the withdrawal arrives, and the box
     /// would then hold a message Claude read, which a careless Enter sends twice.
@@ -121,12 +123,12 @@ struct Shared {
     /// Whether Claude replies to a shell command the user runs, as Claude Code's settings say,
     /// and as its `!` does by default.
     replies_to_shell: bool,
-    /// Whether Claude read a message that the user asked back before Claude Code could take it
+    /// Whether Claude read a message that the user popped before Claude Code could drop it
     /// back, which the label row says until the user's next key.
     is_withdrawal_late: bool,
 }
 
-/// What a key asked back, which waits in Claude Code's queue until Claude Code drops it, which
+/// What a pop asked Claude Code to drop, which waits in Claude Code's queue until Claude Code drops it, which
 /// makes it `is_taken`, or takes it up, which takes it out of `Shared::taking_back`, as Claude
 /// Code can tell before it answers the request.
 struct AskedBack {
@@ -247,13 +249,14 @@ impl Shared {
         (!calls.is_empty()).then_some(MakeWay { calls })
     }
 
-    /// Takes the item `id` out of what a key asked back, when it is there.
+    /// Takes the item `id` out of what a pop asked Claude Code to drop, when it is there.
     fn take_asked_back(&mut self, id: &str) -> Option<Item> {
         let index = (self.taking_back.iter()).position(|asked| asked.message.id == id)?;
         Some(self.taking_back.remove(index)?.message)
     }
 
-    /// The item `id` that a key asked back, until it goes back to where the user wrote it.
+    /// The item `id` that a pop asked Claude Code to drop, until it goes back to where the user
+    /// wrote it.
     fn asked_back(&mut self, id: &str) -> Option<&mut AskedBack> {
         (self.taking_back.iter_mut()).find(|asked| asked.message.id == id)
     }
@@ -292,7 +295,7 @@ impl Shared {
     }
 
     /// Shows what the user sent with the id `id` once Claude Code takes it up, where it takes it
-    /// up, as docs/design.md tells. Claude Code can take up what a key asked back or a stop
+    /// up, as docs/design.md tells. Claude Code can take up what a pop or a stop
     /// brought back before the withdrawal arrives, which the label row then says. A message that
     /// Claude read lets the line go on, with `forward`. A shell command never waits in Claude
     /// Code, so only a message or a command comes here.
@@ -318,8 +321,8 @@ impl Shared {
     }
 
     /// Notes that Claude Code dropped what the user sent with the id `id`, a message or a
-    /// command, while it waited. A message a key asked back goes to the box, with the other
-    /// messages of its key. Claude Code drops a waiting message only when a client asks it back,
+    /// command, while it waited. What a pop asked for goes back to where the user wrote it, in
+    /// the order of the pops. Claude Code drops a waiting message only when a client asks it back,
     /// or for an interrupt that asks it to, which claudio never sends, so the conversation says
     /// so for any other only once Claude Code changes.
     ///
@@ -372,7 +375,7 @@ impl Shared {
         Some(id)
     }
 
-    /// Gives back what the keys took back, in the order of the keys, as far as Claude Code
+    /// Gives back what the pops asked for, in the order of the keys, as far as Claude Code
     /// dropped it, so an undo of the box takes out one key's item at a time.
     fn release_withdrawn(&mut self) {
         while (self.taking_back.front()).is_some_and(|asked| asked.is_taken) {
@@ -385,7 +388,7 @@ impl Shared {
         }
     }
 
-    /// The ids of what the user sent that can still be taken back, oldest first.
+    /// The ids of what the user sent that can still be popped, oldest first.
     fn queued_ids(&self) -> Vec<String> {
         self.line.ids()
     }
@@ -605,6 +608,7 @@ fn run() -> Result<Exit, String> {
         line: Queue::default(),
         side_questions: Vec::new(),
         shell: None,
+        background_shells: Vec::new(),
         taking_back: VecDeque::new(),
         withdrawn: Vec::new(),
         is_withdrawal_late: false,
@@ -973,6 +977,7 @@ mod tests {
             line: Queue::default(),
             side_questions: Vec::new(),
             shell: None,
+            background_shells: Vec::new(),
             taking_back: VecDeque::new(),
             withdrawn: Vec::new(),
             is_withdrawal_late: false,
@@ -1041,7 +1046,7 @@ mod tests {
         assert_eq!(note_all(&mut shared, started()), 0);
         queue(&mut shared, "m", "hello");
         assert_eq!(note_all(&mut shared, started()), 1);
-        // A message the user asked back is on its way to the box
+        // A message the user popped is on its way to the box
         shared.pop();
         assert_eq!(note_all(&mut shared, started()), 0);
     }

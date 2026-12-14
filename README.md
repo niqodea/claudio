@@ -33,7 +33,7 @@ claudio claude run auth login
 
 Run `claudio` in your project, type your message and press Enter.
 The input box starts in insert mode, and Esc takes you to normal mode, as in vi.
-Ctrl+C stops Claude's turn.
+Ctrl+C stops Claude.
 
 Ctrl+D ends the session.
 The last line prints the command that resumes the session later.

@@ -492,11 +492,11 @@ impl Wait {
         self == Wait::BackgroundTasks
     }
 
-    /// What the session waits for, like `Claude's turn`, none for `Nothing`.
+    /// What the session waits for, like `Claude's reply`, none for `Nothing`.
     pub fn work(self) -> Option<&'static str> {
         match self {
             Wait::Nothing => None,
-            Wait::Turn => Some("Claude's turn"),
+            Wait::Turn => Some("Claude's reply"),
             Wait::BackgroundTasks => Some("background tasks"),
         }
     }
@@ -1171,12 +1171,12 @@ mod tests {
                 (
                     writing(0),
                     working,
-                    Some("ends the session after Claude's turn"),
+                    Some("ends the session after Claude's reply"),
                 ),
                 (
                     answering(),
                     working,
-                    Some("ends the session after Claude's turn"),
+                    Some("ends the session after Claude's reply"),
                 ),
                 (
                     writing(0),

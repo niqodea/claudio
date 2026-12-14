@@ -644,7 +644,7 @@ impl Output {
         let line = match end {
             TurnEnd::Done => None,
             TurnEnd::Stopped => Some("stopped".to_string()),
-            TurnEnd::Failed(reason) => Some(part("turn ended", reason)),
+            TurnEnd::Failed(reason) => Some(part("Claude stopped early", reason)),
         };
         if let Some(line) = line {
             self.show_notice(Notice::new(NoticeMark::Noted, line));
@@ -1436,7 +1436,8 @@ mod tests {
         let text: Vec<String> = output.take_lines().iter().map(Line::text).collect();
         assert!(
             text.iter()
-                .any(|line| line.contains("turn ended") && line.contains("error_max_turns"))
+                .any(|line| line.contains("Claude stopped early")
+                    && line.contains("error_max_turns"))
         );
     }
 

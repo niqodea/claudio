@@ -117,11 +117,11 @@ A setting claudio does not know, or a 0, stops claudio with an error that names 
 Keys come in two kinds.
 
 **Session keys** act on the session.
-Session keys work the same in every vi mode. Ctrl+E changes your text through your editor, and Ctrl+Q and the keys that stop Claude's turn add queued messages to it:
+Session keys work the same in every vi mode. Ctrl+E changes your text through your editor, and Ctrl+Q and the keys that stop Claude add queued messages to it:
 
 | Key    | Action                                                   |
 | ------ | -------------------------------------------------------- |
-| Ctrl+C | stops Claude's turn, or refuses what Claude asks         |
+| Ctrl+C | stops Claude, or refuses what Claude asks                |
 | Ctrl+K | stops everything that runs, in the background too        |
 | Ctrl+D | ends the session, when the input is empty                |
 | Ctrl+L | clears the context with a new session, keeping your text |
@@ -142,7 +142,7 @@ In insert mode, Ctrl+B and Ctrl+F move left and right, as in readline.
 ### The label row
 
 The row above the input box says what Claude does.
-The label row starts with whose turn it is: `››` while the next move is yours, like a message, an answer or a second press of a key, and `‹‹` while Claude works.
+The label row starts with who moves next: `››` while the next move is yours, like a message, an answer or a second press of a key, and `‹‹` while Claude works.
 `››` and `‹‹` also start your lines and Claude's in the conversation.
 The label row's right end shows where your keys go: `N` for normal mode, `I` for insert, `V` for visual and `C` for the command line.
 While a vi command is half typed, its last 3 keys show just left of that letter, like `d2  N`, or `00d N` for `100d`.
@@ -179,22 +179,22 @@ When the loss changes during the wait, the key waits for one press more.
 
 ### Stopping, clearing and ending
 
-Ctrl+C stops Claude's turn and leaves what runs in the background running.
-Ctrl+K stops the turn and every task in the background, and the session goes on.
+Ctrl+C stops Claude and leaves what runs in the background running.
+Ctrl+K stops Claude and every task in the background, and the session goes on.
 
 Ctrl+L starts a new session, as Claude Code's `/clear` does, and keeps your text in the box for the new session.
 While tasks run in the background, Ctrl+L waits for them to end before it clears, so their results stay in the session that started them.
 While Ctrl+L waits, the label row says `clear waits for background tasks · Ctrl+C stops` in orange.
 A line marks the clear, like `─── cleared ─── · resume with claudio --resume <id>`, and the command on that line resumes the old session.
 
-Ctrl+D ends the session once Claude's turn and the background tasks end, and its first press says so.
-Until the session ends, the label row says what the end waits for, like `end waits for Claude's turn · Ctrl+C stops`.
+Ctrl+D ends the session once Claude is idle and the background tasks end, and its first press says so.
+Until the session ends, the label row says what the end waits for, like `end waits for Claude's reply · Ctrl+C stops`.
 The session closes with `─── ended ───`.
 
 While a clear or the end waits, Ctrl+C and Ctrl+K both stop everything, and Ctrl+C does so on its first press.
 
 Closing the terminal, or `kill`, ends claudio at once, with no closing line.
-Closing the terminal or `kill` also ends Claude Code, which stops Claude's turn and its background tasks, as closing an interactive Claude Code does.
+Closing the terminal or `kill` also ends Claude Code, which stops Claude and its background tasks, as closing an interactive Claude Code does.
 
 Text you send that starts with `/` reaches Claude as written, so a `/clear` you type is a message like any other.
 
@@ -210,12 +210,12 @@ The commands Tab completes are those Claude Code lists for the session: its own 
 A plugin's skill starts with its plugin's name, like `anthropic-skills:pdf`.
 The command line edits as the box does in insert mode, Esc closes it, and Enter runs it.
 
-Claude Code runs a command once Claude's turn ends, and the conversation shows the command as yours then, like `›› :model sonnet`, and Claude Code's answer as its reply, marked with the command, like `‹‹ :model` and then `Set model to Sonnet 5.5 for this session only`.
+Claude Code runs a command once Claude is idle, and the conversation shows the command as yours then, like `›› :model sonnet`, and Claude Code's answer as its reply, marked with the command, like `‹‹ :model` and then `Set model to Sonnet 5.5 for this session only`.
 `/compact` has no answer, so the compaction shows instead, like `compacted from 19,812 to 6,578 tokens`.
 `/clear` shows as the boundary of the new session, as Ctrl+L does.
-`btw` and a question, like `btw why does this test fail?`, asks Claude a side question at once, during a turn too, as Claude Code's `/btw` does: Claude answers from the conversation with no tools, and neither the question nor the answer joins the conversation.
+`btw` and a question, like `btw why does this test fail?`, asks Claude a side question at once, while Claude works too, as Claude Code's `/btw` does: Claude answers from the conversation with no tools, and neither the question nor the answer joins the conversation.
 The conversation shows them as a command and its answer, once Claude finishes the text it is writing.
-`!` and a shell command, like `!git status`, runs the command at once, during a turn too, as vim's `:!` does.
+`!` and a shell command, like `!git status`, runs the command at once, while Claude works too, as vim's `:!` does.
 It runs with your shell, `SHELL`, in the session's directory, on a screen of its own: you see its output as it comes, it can read what you type, and Ctrl+C stops it.
 Once it ends, any key brings back the conversation, which shows the command, like `›› :!git status`, and how it ended, with the first line of its output, and Ctrl+O shows all of it.
 Claude gets the command and its output as Claude Code's own `!` gives them, and replies to them unless `respondToBashCommands` is `false` in your settings.
@@ -292,8 +292,8 @@ Each request keeps where you were and what you picked, so you find it as you lef
 
 A plan or a call to allow is a request of one question, whose options are `y` and `n`.
 `y` and `n` only move the cursor, and Enter answers.
-`refuse, and stop Claude` refuses the request and stops Claude's turn, as Ctrl+C does.
-Your own answer also refuses the request, but Claude reads your words and goes on from them in the same turn.
+`refuse, and stop Claude` refuses the request and stops Claude, as Ctrl+C does.
+Your own answer also refuses the request, but Claude reads your words and goes on from them without stopping.
 
 A plan shows as written, and the last row says who asked.
 A call shows its input, then two rows about the request:
@@ -341,12 +341,12 @@ Only the subagents that Claude starts show, since Claude Code does not report th
 ### Queued messages
 
 The conversation shows a message you send once Claude reads it, as Claude Code tells it: at once while Claude is idle.
-A message you send while Claude thinks or writes waits in Claude Code's queue, and Claude reads it beside the next call's result, or after the turn ends.
+A message you send while Claude thinks or writes waits in Claude Code's queue, and Claude reads it beside the next call's result, or once Claude is idle.
 While messages wait, the label row counts them, like `2 queued · Ctrl+Q takes back`.
 
 Ctrl+Q takes the newest queued message back into the box, on the lines above your text, with the cursor after it in insert mode.
 Each press takes back the next newest, so the box keeps the messages in the order you sent them.
-A key that stops Claude's turn, like Ctrl+C, Ctrl+K or Ctrl+L, takes every queued message back the same way, with the cursor at the start of the box in normal mode.
+A key that stops Claude, like Ctrl+C, Ctrl+K or Ctrl+L, takes every queued message back the same way, with the cursor at the start of the box in normal mode.
 Enter sends what the box holds as one message.
 
 When Claude read a message before it could come back, the label row says `already sent` until your next key.
@@ -354,7 +354,7 @@ When Claude Code drops a queued message before Claude reads it, the conversation
 
 ### Background tasks
 
-A message you send while Claude waits for a call moves the call to the background, where it goes on, and Claude reads your message in the same turn: at once for a subagent, and within a second for a command. So does a message that waits in the queue when Claude starts a call.
+A message you send while Claude waits for a call moves the call to the background, where it goes on, and Claude reads your message without stopping: at once for a subagent, and within a second for a command. So does a message that waits in the queue when Claude starts a call.
 With background tasks turned off, as `CLAUDE_CODE_DISABLE_BACKGROUND_TASKS` does, the call stays, and your message waits for it to end.
 
 A task in the background keeps its call's tag to the end.
@@ -393,7 +393,7 @@ The log holds one record for each thing claudio exchanges with Claude Code and t
 - `claude_code_stderr`: a line of Claude Code's error output
 - `terminal`: a key, paste or resize the terminal sends
 - `phase`: the input line goes to writing, answering or ending
-- `input`: what the session acts on, like a question or the end of a turn
+- `input`: what the session acts on, like a question or Claude becoming idle
 - `program`: the editor ended
 - `error`: an error claudio shows
 - `claude_code_exit`: Claude Code exited

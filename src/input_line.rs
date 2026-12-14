@@ -2622,7 +2622,7 @@ mod tests {
             held_on(HeldAction::Clear, Wait::Turn),
             shows(
                 "‹‹",
-                "clear waits for Claude's turn · Ctrl+C stops",
+                "clear waits for Claude's reply · Ctrl+C stops",
                 SUBDUED_ON_BAR
             )
         );

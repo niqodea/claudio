@@ -121,6 +121,14 @@ So the label row shows the key that moves it, Ctrl+Z, for as long as it runs, as
 - Ref: `SDKControlCancelAsyncMessageRequest` in `sdk.d.ts`, which "drops a pending async user message from the command queue by uuid"
 - Ref: <https://ampcode.com/docs/cli/keybindings>, Amp, which edits a queued message with the arrows
 
+**A shell command sent with `:&` starts in the background at once, and is the one item that overtakes the line.**
+It is for what is known to run long, like a dev server, which would otherwise hold the line until the user moves it with Ctrl+Z.
+It is a prefix rather than a trailing `&`, since a trailing `&` cannot be told from `2>&1` or `&&` without parsing the command.
+It ends like a shell command moved to the background, so Claude gets it with its output at once, as Claude Code hands Claude a `!` command moved to the background once it ends.
+
+- Ref: <https://www.gnu.org/software/bash/manual/html_node/Lists.html>, where a command ended by `&` runs asynchronously, and the shell does not wait for it
+- Ref: <https://www.gnu.org/software/emacs/manual/html_node/emacs/Single-Shell.html>, Emacs, which runs a command asynchronously with `M-&` beside `M-!`
+
 ## The scrollback
 
 The conversation is meant to be read again later, in the scrollback, by search or as a copy.

@@ -100,8 +100,9 @@ pub struct Conversation<'a> {
     to_main: Sender<Input>,
     /// The shell command that runs in front of the line, by its id, which a stop stops.
     running: Option<(String, shell::Running)>,
-    /// The shell commands that run in the background, by their ids, which only Ctrl+K stops.
-    background: Vec<(String, shell::Running)>,
+    /// The shell commands that run in the background, by their ids, with the sign the user wrote
+    /// them with, `!` or `&`, which only Ctrl+K stops.
+    background: Vec<(String, char, shell::Running)>,
 }
 
 impl<'a> Conversation<'a> {
@@ -276,8 +277,8 @@ impl<'a> Conversation<'a> {
                     self.stop_turn(stop, questions)?;
                 }
                 for task_id in tasks {
-                    if let Some((_, running)) =
-                        (self.background.iter()).find(|(id, _)| id == task_id)
+                    if let Some((_, _, running)) =
+                        (self.background.iter()).find(|(id, _, _)| id == task_id)
                     {
                         running.stop();
                         continue;
@@ -317,6 +318,15 @@ impl<'a> Conversation<'a> {
             lock(&self.session.shared).ask_side_question(&id, command);
             return self.send(&Command::SideQuestion { id: &id, question });
         }
+        if let Some(shell) = command.strip_prefix('&') {
+            let item = Item {
+                id: Uuid::new_v4().to_string(),
+                kind: Kind::Shell,
+                text: shell.trim().to_string(),
+            };
+            self.start_shell(item, Place::Background);
+            return Ok(());
+        }
         match command.strip_prefix('!') {
             Some(shell) => self.submit(Kind::Shell, shell.trim()),
             None => self.submit(Kind::Command, command),
@@ -352,7 +362,7 @@ impl<'a> Conversation<'a> {
                     id: &item.id,
                     command: &item.text,
                 })?,
-                Kind::Shell => self.start_shell(item.clone()),
+                Kind::Shell => self.start_shell(item.clone(), Place::Front),
             }
         }
         let plan = lock(&self.session.shared).plan_way();
@@ -365,8 +375,14 @@ impl<'a> Conversation<'a> {
     /// Starts the shell command, which the conversation shows as the user's at once, since
     /// claudio runs it and Claude Code reports nothing of it, and which tells the main thread
     /// once it ends. A command that cannot start ends at once, with the error as its output.
-    fn start_shell(&mut self, item: Item) {
-        (lock(&self.session.shared).output).show_shell_start(&format!("!{}", item.text));
+    /// One in the `place` of the background starts beside the line, as `:&` asks, so that it
+    /// overtakes what waits, as a job started with `&` does in a shell.
+    fn start_shell(&mut self, item: Item, place: Place) {
+        let sign = match place {
+            Place::Front => '!',
+            Place::Background => '&',
+        };
+        (lock(&self.session.shared).output).show_shell_start(&format!("{sign}{}", item.text));
         let to_main = self.to_main.clone();
         let break_signal = Arc::clone(&self.session.break_signal);
         let text = item.text.clone();
@@ -380,10 +396,16 @@ impl<'a> Conversation<'a> {
             break_signal.store(true, Ordering::Relaxed);
         });
         match started {
-            Ok(running) => {
-                self.running = Some((item.id, running));
-                lock(&self.session.shared).shell = Some(text);
-            }
+            Ok(running) => match place {
+                Place::Front => {
+                    self.running = Some((item.id, running));
+                    lock(&self.session.shared).shell = Some(text);
+                }
+                Place::Background => {
+                    (lock(&self.session.shared).background_shells).push(item.id.clone());
+                    self.background.push((item.id, sign, running));
+                }
+            },
             Err(error) => {
                 let _ = self.to_main.send(Input::ShellEnded {
                     item,
@@ -405,7 +427,10 @@ impl<'a> Conversation<'a> {
         if was_in_front {
             self.running = None;
         }
-        self.background.retain(|(id, _)| *id != item.id);
+        let sign = (self.background.iter())
+            .find(|(id, _, _)| *id == item.id)
+            .map_or('!', |(_, sign, _)| *sign);
+        self.background.retain(|(id, _, _)| *id != item.id);
         let (texts, replies) = {
             let mut shared = lock(&self.session.shared);
             if was_in_front {
@@ -415,7 +440,7 @@ impl<'a> Conversation<'a> {
             let replies = shared.replies_to_shell && run.status.code().is_some();
             let mut texts = shell::input_messages(&item.text, replies);
             texts.push(shell::result_message(&run));
-            (shared.output).show_shell_run(&format!("!{}", item.text), run);
+            (shared.output).show_shell_run(&format!("{sign}{}", item.text), run);
             shared.line.finish(&item.id, Kind::Shell);
             (texts, replies)
         };
@@ -531,7 +556,7 @@ impl<'a> Conversation<'a> {
         if let Some((_, running)) = &self.running {
             running.stop();
         }
-        for (_, running) in &self.background {
+        for (_, _, running) in &self.background {
             running.stop();
         }
         let Conversation {
@@ -591,7 +616,7 @@ impl<'a> Conversation<'a> {
             shared.background_shells.push(id.clone());
             shared.line.finish(&id, Kind::Shell);
         }
-        self.background.push((id, running));
+        self.background.push((id, '!', running));
         self.flush()
     }
 
@@ -633,6 +658,14 @@ impl<'a> Conversation<'a> {
     fn send(&mut self, command: &Command) -> Result<(), String> {
         self.to_claude.send(command)
     }
+}
+
+/// Where a shell command runs: in front of the line, which waits for it, or in the background,
+/// beside it.
+#[derive(Clone, Copy)]
+enum Place {
+    Front,
+    Background,
 }
 
 /// The session once the user has nothing more to say: Claude Code's input closed, and Claude

@@ -222,6 +222,7 @@ The conversation shows it at once, like `›› :!git status`, and how it ended 
 It runs beside the session, which goes on, with no input, so a command that asks for some gets none, and Ctrl+C stops it.
 Claude gets the command with its output once it ends, as Claude Code's own `!` gives them, and replies to them unless `respondToBashCommands` is `false` in your settings.
 Each command runs in a shell of its own, so a `cd` lasts only for its command, and your aliases are not there.
+`&` and a shell command, like `&npm run dev`, runs it in the background at once, beside what waits, as a shell's trailing `&` does: `B` counts it, Ctrl+K stops it, and Claude gets it with its output once it ends, as for `!`.
 Claude Code hands a command it does not know to Claude, as a message.
 So Enter on a command needs a second press when the cache may be cold, as on a message.
 

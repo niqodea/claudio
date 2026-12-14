@@ -2436,10 +2436,10 @@ fn wait(shared: &Shared) -> Wait {
     )
 }
 
-/// What runs and what waits, each followed by the key that acts on it, so a hint needs no
-/// object: what Claude does, none while it waits for the user, which names a call by `work`,
-/// then the user's `shell` command that runs in front of the line, by its first word, then how
-/// many items wait in the line, only while some do, since none wait nearly always. A line that a
+/// What runs and what waits, each followed by the key that acts on it, so a hint need not
+/// name what it acts on: what Claude does, none while it waits for the user, which names a call
+/// by `work`, then the user's `shell` command that runs in front of the line, by its first word,
+/// then how many items wait in the line, only while some do, since none wait nearly always. A line that a
 /// stop `held` says so alone, with how to let it go on, since nothing the user sends goes until
 /// they do.
 /// Ref: <https://www.nngroup.com/articles/gestalt-proximity/>, on items close together read as

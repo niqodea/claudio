@@ -357,7 +357,7 @@ Ctrl+Q pops the newest of what waits: a message into the box, on the lines above
 Each press pops the next newest.
 A shell command that runs cannot be popped: Ctrl+C stops it, and Ctrl+Z moves it to the background, where it goes on and what waits behind it goes on too.
 While it runs, the label row shows the key, like `running :!npm · Ctrl+Z backgrounds`, since your message waits for it, while a call of Claude's moves to the background by itself when you send a message.
-Claude gets its output once it ends, wherever it ran, and `B` counts it while it runs in the background, which Ctrl+K stops.
+Claude gets its output once it ends, wherever it ran. While it runs in the background, `B` counts it, and Ctrl+K stops it.
 Enter sends what the box holds as one message.
 
 A key that stops Claude, like Ctrl+C, Ctrl+K or Ctrl+L, holds what waits: nothing of it goes, and what you send meanwhile joins it, in order.

@@ -292,8 +292,8 @@ pub enum SessionKey {
     /// messages
     Pop,
     /// Ctrl+Z: moves the shell command that runs to the background, where it goes on, so what
-    /// the user sent after it goes on too, as Ctrl+Z takes the job in the foreground out of the
-    /// way in a shell. Claude Code moves its own `!` to the background with Ctrl+B, which moves
+    /// the user sent after it goes on too, as job control moves a job to the background in a
+    /// shell. Claude Code moves its own `!` to the background with Ctrl+B, which moves
     /// left in insert mode here, as in readline.
     /// Ref: <https://www.gnu.org/software/bash/manual/html_node/Job-Control-Basics.html>
     Background,

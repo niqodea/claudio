@@ -109,7 +109,7 @@ Enter on an empty box lets the line go on, on its second press, since a second E
 
 **A pop puts the newest item back where the user wrote it.**
 Ctrl+Q pops the newest item, a message into the box and a command onto the command line, as long as its handler has not started on it: Claude Code drops an item it holds, of any kind, until it takes it up.
-A shell command starts as it reaches the front, so only one that waits behind another can be popped, and one that runs is stopped, or moved out of the way with Ctrl+Z.
+A shell command starts as it reaches the front, so only one that waits behind another can be popped, and one that runs is stopped, or moved to the background with Ctrl+Z.
 
 **A shell command that runs holds the line until it ends, or until the user moves it to the background.**
 Claude's own calls move to the background by themselves when the user sends a message, since a message steers Claude's work rather than asking about the call's output.

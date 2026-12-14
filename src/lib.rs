@@ -117,8 +117,8 @@ struct Shared {
     /// at the key, since Claude can read a message before the withdrawal arrives, and the box
     /// would then hold a message Claude read, which a careless Enter sends twice.
     taking_back: VecDeque<AskedBack>,
-    /// What came back that has not gone back to where the user wrote it yet, in the order of the
-    /// keys.
+    /// What Ctrl+Q popped or a withdrawn request kept that has not gone back to where the user
+    /// wrote it yet, in the order of the keys.
     withdrawn: Vec<Withdrawn>,
     /// Whether Claude replies to a shell command the user runs, as Claude Code's settings say,
     /// and as its `!` does by default.

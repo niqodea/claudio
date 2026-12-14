@@ -1,5 +1,5 @@
-//! The command line stays open, with what the user wrote on it, while the session goes on around
-//! it, until the user runs the command or leaves it.
+//! What the user has open, like the command line, stays as the user left it while the session goes
+//! on around it, until a key of the user's changes it.
 
 mod common;
 
@@ -66,6 +66,38 @@ fn a_key_that_waits_for_its_second_press_goes_on_waiting_while_the_session_goes_
             "in {}, Ctrl+K stopped waiting as the command ended:\n{}",
             terminal.name(),
             terminal.history()
+        );
+    }
+}
+
+/// The status, which only a key closes, stays open as the session goes on.
+#[test]
+fn the_status_stays_open_while_the_session_goes_on() {
+    for start in common::terminals() {
+        let session = Session::start(start);
+        let terminal = &session.terminal;
+        terminal.wait_until("the label row shows", &mut || {
+            terminal.screen().contains("idle")
+        });
+        to_normal_mode(terminal.as_ref());
+        terminal.type_text(":&sleep 1");
+        terminal.press(Key::Enter);
+        terminal.press(Key::Ctrl('s'));
+        terminal.wait_until("the status opens", &mut || {
+            terminal.screen().contains("Model")
+        });
+        // The status hides the conversation, so the command's end shows once it closes
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(
+            terminal.screen().contains("Model"),
+            "in {}, the status closed as the command ended:\n{}",
+            terminal.name(),
+            terminal.history()
+        );
+        terminal.press(Key::Enter);
+        terminal.wait_until(
+            "the command's end shows once the status closes",
+            &mut || terminal.screen().contains("✓ :&sleep 1"),
         );
     }
 }

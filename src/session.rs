@@ -3,7 +3,6 @@
 
 use std::io;
 use std::process::Child;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 
@@ -11,7 +10,7 @@ use uuid::Uuid;
 
 use crate::claude_input::ClaudeInput;
 use crate::input_line::{InputLine, Outcome};
-use crate::keys::{OnEnding, OnMessage, OnQuestion, Stopping, TurnStop};
+use crate::keys::{Answering, OnEnding, OnMessage, OnQuestion, Stopping, TurnStop, Writing};
 use crate::limits;
 use crate::log::{self, Record};
 use crate::picker::Draft;
@@ -110,7 +109,6 @@ impl<'a> Conversation<'a> {
         input: InputLine,
         shared: Arc<Mutex<Shared>>,
         (to_main, inputs): (Sender<Input>, Receiver<Input>),
-        break_signal: Arc<AtomicBool>,
         termination: Termination,
         to_claude: ClaudeInput,
         claude: &'a Child,
@@ -120,7 +118,6 @@ impl<'a> Conversation<'a> {
                 input,
                 shared,
                 inputs,
-                break_signal,
                 termination,
             },
             to_claude,
@@ -153,88 +150,121 @@ impl<'a> Conversation<'a> {
         let mut questions = Questions::default();
         // Whether the question view shows
         let mut is_open = false;
+        self.begin_reading(&questions, is_open, &draft)?;
+        // One loop acts on what Claude Code reports, then on the user's next key, so neither
+        // waits for the other, and a reading ends only on a key of the user's
         loop {
-            match self.session.next_input() {
-                Some(Input::Ask(ask)) => {
-                    let mut guard = lock(&self.session.shared);
-                    let shared = &mut *guard;
-                    let agent = (ask.subagent.as_ref()).map(|id| shared.work.name_subagent(id));
-                    let full_view_lines = shared.output.show_ask(&shared.work, &ask);
-                    let is_clear_pending = shared.is_clear_pending();
-                    drop(guard);
-                    // The question belongs to the session the clear ends, and its turn would hold
-                    // the clear, which Claude Code runs only once the turn ends
-                    if is_clear_pending {
-                        self.reply(&ask, Answer::Deny)?;
-                    } else {
-                        questions.add(*ask, agent, full_view_lines);
-                    }
-                    continue;
-                }
-                Some(Input::Unsupported {
-                    request_id,
-                    subtype,
-                }) => {
-                    self.refuse(&request_id, &subtype)?;
-                    continue;
-                }
-                Some(Input::Withdrawn(request_id)) => {
-                    if let Some(ask) = questions.withdraw(&request_id) {
-                        let mut shared = lock(&self.session.shared);
-                        let shared = &mut *shared;
-                        shared.output.show_settled(&shared.work, ask, "withdrawn");
-                    }
-                    continue;
-                }
-                Some(Input::HeldClear) => {
-                    self.send_clear()?;
-                    continue;
-                }
-                Some(Input::MakeWay(plan)) => {
-                    self.make_way(&plan)?;
-                    continue;
-                }
-                // Claude Code answers these from what it holds, with no request to the API. A
-                // turn can be a command, like `/effort` or `/clear`, that changes what they tell
-                // Undocumented: [`crate::contract::the_status_requests_stay_local`]
-                Some(Input::TurnEnded) => {
-                    self.send(&Command::GetEffort)?;
-                    self.send(&Command::GetContext)?;
-                    continue;
-                }
-                Some(Input::Closed | Input::Terminated) => {
-                    self.session.close_line()?;
+            while let Some(input) = self.session.next_input() {
+                if !self.act_on_input(input, &mut questions)? {
                     return Ok(None);
                 }
-                Some(Input::Incompatible(error)) => return Err(error),
-                Some(Input::Flush) => {
-                    self.flush()?;
-                    continue;
-                }
-                Some(Input::ShellEnded { item, run }) => {
-                    self.end_shell(&item, run)?;
-                    continue;
-                }
-                None => {}
             }
             if is_open {
-                let view = questions.view();
-                let outcome = self.session.input.read_question(view, questions.draft())?;
+                let answering = Answering {
+                    view: Box::new(questions.view()),
+                };
+                let Some(outcome) = self.session.input.step_question(&answering)? else {
+                    continue;
+                };
                 match self.act_on_question(outcome, &mut questions)? {
                     Some(still_open) => is_open = still_open,
                     None => return self.end_input(&mut questions),
                 }
             } else {
-                let outcome =
-                    self.session
-                        .input
-                        .read(questions.count(), questions.asking(), &draft)?;
+                let writing = Writing {
+                    waiting: questions.count(),
+                };
+                let outcome = (self.session.input).step_message(&writing, questions.asking())?;
+                let Some(outcome) = outcome else {
+                    continue;
+                };
                 match self.act_on_message(outcome, &mut questions)? {
                     Some(next) => (draft, is_open) = next,
                     None => return self.end_input(&mut questions),
                 }
             }
+            self.begin_reading(&questions, is_open, &draft)?;
         }
+    }
+
+    /// Begins the reading that comes after a key of the user's ended the last: the question
+    /// view, from the draft of the question it shows, or the message, from `draft`.
+    fn begin_reading(
+        &mut self,
+        questions: &Questions,
+        is_open: bool,
+        draft: &str,
+    ) -> Result<(), String> {
+        if is_open {
+            let answering = Answering {
+                view: Box::new(questions.view()),
+            };
+            (self.session.input).begin_question(&answering, questions.draft())
+        } else {
+            let writing = Writing {
+                waiting: questions.count(),
+            };
+            (self.session.input).begin_message(&writing, questions.asking(), draft)
+        }
+    }
+
+    /// Acts on what Claude Code reported, and tells whether the session goes on.
+    fn act_on_input(&mut self, input: Input, questions: &mut Questions) -> Result<bool, String> {
+        match input {
+            Input::Ask(ask) => {
+                let mut guard = lock(&self.session.shared);
+                let shared = &mut *guard;
+                let agent = (ask.subagent.as_ref()).map(|id| shared.work.name_subagent(id));
+                let full_view_lines = shared.output.show_ask(&shared.work, &ask);
+                let is_clear_pending = shared.is_clear_pending();
+                drop(guard);
+                // The question belongs to the session the clear ends, and its turn would hold
+                // the clear, which Claude Code runs only once the turn ends
+                if is_clear_pending {
+                    self.reply(&ask, Answer::Deny)?;
+                } else {
+                    questions.add(*ask, agent, full_view_lines);
+                }
+            }
+            Input::Unsupported {
+                request_id,
+                subtype,
+            } => {
+                self.refuse(&request_id, &subtype)?;
+            }
+            Input::Withdrawn(request_id) => {
+                if let Some(ask) = questions.withdraw(&request_id) {
+                    let mut shared = lock(&self.session.shared);
+                    let shared = &mut *shared;
+                    shared.output.show_settled(&shared.work, ask, "withdrawn");
+                }
+            }
+            Input::HeldClear => {
+                self.send_clear()?;
+            }
+            Input::MakeWay(plan) => {
+                self.make_way(&plan)?;
+            }
+            // Claude Code answers these from what it holds, with no request to the API. A
+            // turn can be a command, like `/effort` or `/clear`, that changes what they tell
+            // Undocumented: [`crate::contract::the_status_requests_stay_local`]
+            Input::TurnEnded => {
+                self.send(&Command::GetEffort)?;
+                self.send(&Command::GetContext)?;
+            }
+            Input::Closed | Input::Terminated => {
+                self.session.close_line()?;
+                return Ok(false);
+            }
+            Input::Incompatible(error) => return Err(error),
+            Input::Flush => {
+                self.flush()?;
+            }
+            Input::ShellEnded { item, run } => {
+                self.end_shell(&item, run)?;
+            }
+        }
+        Ok(true)
     }
 
     /// Acts on how the user left the message's line, and returns the message's draft and
@@ -248,8 +278,7 @@ impl<'a> Conversation<'a> {
         let (text, confirmed) = match outcome {
             Outcome::Act(text, confirmed) => (text, confirmed),
             Outcome::Questions(text) => return Ok(Some((text, questions.reopen()))),
-            // Claude Code asked something, which the next round of the loop shows
-            Outcome::Break(text) | Outcome::Go(text, _) => return Ok(Some((text, false))),
+            Outcome::Go(text, _) => return Ok(Some((text, false))),
         };
         match confirmed.effect() {
             OnMessage::Send(sending) => {
@@ -384,7 +413,6 @@ impl<'a> Conversation<'a> {
         };
         (lock(&self.session.shared).output).show_shell_start(&format!("{sign}{}", item.text));
         let to_main = self.to_main.clone();
-        let break_signal = Arc::clone(&self.session.break_signal);
         let text = item.text.clone();
         let ended_item = item.clone();
         let started = shell::start(&shell::user_shell(), &text, move |run| {
@@ -392,8 +420,6 @@ impl<'a> Conversation<'a> {
                 item: ended_item,
                 run,
             });
-            // The main thread waits for a key until something breaks the wait
-            break_signal.store(true, Ordering::Relaxed);
         });
         match started {
             Ok(running) => match place {
@@ -411,7 +437,6 @@ impl<'a> Conversation<'a> {
                     item,
                     run: shell::Run::failed(&error),
                 });
-                self.session.break_signal.store(true, Ordering::Relaxed);
             }
         }
     }
@@ -512,11 +537,6 @@ impl<'a> Conversation<'a> {
             Outcome::Go(draft, to) => {
                 questions.keep_draft(draft);
                 questions.go(to);
-                return Ok(Some(true));
-            }
-            // Claude Code asked something more, which the next round of the loop adds
-            Outcome::Break(draft) => {
-                questions.keep_draft(draft);
                 return Ok(Some(true));
             }
         };
@@ -684,12 +704,14 @@ impl Ending<'_> {
     /// Undocumented: [`crate::contract::a_background_task_outlasts_the_input`], for the exit,
     /// and [`crate::contract::a_permission_after_the_input_closes_fails`], for what it asks
     pub fn run(mut self) -> Result<(), String> {
+        self.session.input.begin_ending()?;
         loop {
-            match self.session.next_input() {
-                Some(Input::Closed | Input::Terminated) => return self.session.close_line(),
-                // The ending clears nothing, so a clear that waited has no session left to clear,
-                // and Claude Code's input is closed, so the end of a turn asks it nothing
-                Some(
+            while let Some(input) = self.session.next_input() {
+                match input {
+                    Input::Closed | Input::Terminated => return self.session.close_line(),
+                    // The ending clears nothing, so a clear that waited has no session left to
+                    // clear, and Claude Code's input is closed, so the end of a turn asks it
+                    // nothing
                     Input::Ask(_)
                     | Input::Withdrawn(_)
                     | Input::Unsupported { .. }
@@ -698,18 +720,21 @@ impl Ending<'_> {
                     | Input::MakeWay(_)
                     | Input::TurnEnded
                     | Input::Flush
-                    | Input::ShellEnded { .. },
-                )
-                | None => {}
+                    | Input::ShellEnded { .. } => {}
+                }
             }
-            match self.session.input.read_ending()? {
+            let Some(outcome) = self.session.input.step_ending()? else {
+                continue;
+            };
+            match outcome {
                 Outcome::Act(_, confirmed) => match confirmed.effect() {
                     OnEnding::Stop | OnEnding::Kill { .. } => self.interrupt()?,
                 },
                 // Claude Code fails what it asks once its input closed, and the ending takes no
                 // other key
-                Outcome::Break(_) | Outcome::Questions(_) | Outcome::Go(..) => {}
+                Outcome::Questions(_) | Outcome::Go(..) => {}
             }
+            self.session.input.begin_ending()?;
         }
     }
 
@@ -736,7 +761,6 @@ struct Session {
     input: InputLine,
     shared: Arc<Mutex<Shared>>,
     inputs: Receiver<Input>,
-    break_signal: Arc<AtomicBool>,
     termination: Termination,
 }
 
@@ -744,8 +768,6 @@ impl Session {
     /// What the main thread acts on, if anything waits. A signal that asks claudio to end comes
     /// first, since nothing else is acted on once claudio ends.
     fn next_input(&self) -> Option<Input> {
-        // A break signal raised before the line opens has nothing left to break
-        self.break_signal.store(false, Ordering::Relaxed);
         let input = if self.termination.signal().is_some() {
             Some(Input::Terminated)
         } else {

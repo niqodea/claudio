@@ -33,7 +33,7 @@ use std::ffi::c_int;
 use std::io;
 use std::process::Child;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::{flag, low_level};
@@ -49,15 +49,14 @@ pub struct Termination {
 const CAUGHT: [c_int; 3] = [SIGHUP, SIGINT, SIGTERM];
 
 impl Termination {
-    /// Catches the `CAUGHT` signals from now on. A caught signal notes its number, then raises
-    /// `break_signal`, so whatever wakes on `break_signal` finds the signal noted.
-    pub fn catch(break_signal: &Arc<AtomicBool>) -> io::Result<Self> {
+    /// Catches the `CAUGHT` signals from now on. A caught signal notes its number, which the
+    /// main thread looks at between the user's keys.
+    pub fn catch() -> io::Result<Self> {
         let signal = Arc::new(AtomicUsize::new(0));
         for caught in CAUGHT {
             // signal-hook runs a signal's actions in the order they were registered
             let number = usize::try_from(caught).expect("a signal's number is positive");
             flag::register_usize(caught, Arc::clone(&signal), number)?;
-            flag::register(caught, Arc::clone(break_signal))?;
         }
         Ok(Termination { signal })
     }

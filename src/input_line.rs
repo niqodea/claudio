@@ -17,7 +17,6 @@ use std::io::{self, Write};
 use std::num::{NonZeroU16, NonZeroUsize};
 use std::path::PathBuf;
 use std::process::{self, ExitStatus};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -69,14 +68,14 @@ const TICK: Duration = Duration::from_millis(25);
 
 /// The rows of a screen of its own for the screen's columns and rows, each a `ScreenRow`, so the
 /// screen takes as many rows of the terminal as it lays out.
-type ScreenRows<'a> = &'a dyn Fn(NonZeroUsize, usize) -> Vec<ScreenRow>;
+type ScreenRows = Box<dyn Fn(NonZeroUsize, usize) -> Vec<ScreenRow>>;
 
 /// What a screen of its own asks Claude Code for as it opens, then every `ASK_EVERY` while it
 /// stays open, so it shows what Claude Code tells only when asked, and a screen opened before
 /// Claude Code loaded something fills it in.
 /// Ref: <https://www.nngroup.com/articles/visibility-system-status/>, which asks to keep users
 /// informed "within a reasonable amount of time"
-type Refresh<'a> = &'a dyn Fn() -> Result<(), String>;
+type Refresh = Box<dyn Fn() -> Result<(), String>>;
 
 /// How often an open screen asks again. Claude Code answers from what it holds, with no
 /// request to the API.
@@ -135,8 +134,6 @@ pub enum Outcome<D, E> {
     Questions(D),
     /// The user moves to another question, with the draft of the question left.
     Go(D, Move),
-    /// Claude Code asked something, which the main thread acts on first, with the draft.
-    Break(D),
 }
 
 impl<E> Outcome<(), E> {
@@ -146,7 +143,6 @@ impl<E> Outcome<(), E> {
             Outcome::Act((), confirmed) => Outcome::Act(draft, confirmed),
             Outcome::Questions(()) => Outcome::Questions(draft),
             Outcome::Go((), to) => Outcome::Go(draft, to),
-            Outcome::Break(()) => Outcome::Break(draft),
         }
     }
 }
@@ -189,7 +185,6 @@ impl Keys for Answering {
 /// The bottom of the terminal, and where the conversation above it ends.
 pub struct InputLine {
     shared: Arc<Mutex<Shared>>,
-    break_signal: Arc<AtomicBool>,
     to_claude: ClaudeInput,
     editor_command: String,
     /// The file of the full view, which the output writes to.
@@ -238,9 +233,8 @@ pub struct InputLine {
     /// the scrollback, since a question matters only while it is answered, and the
     /// conversation's new lines wait for the main screen to come back.
     in_view: bool,
-    /// How the next reading starts: anew after a key of the user's ended the last, and else as
-    /// the user left it, as docs/design.md tells in "What the user writes".
-    next: Next,
+    /// The screen of the input line's own that shows until the user's next key, if one does.
+    screen: Option<Screen>,
     is_closed: bool,
 }
 
@@ -254,7 +248,6 @@ impl InputLine {
         full_view: PathBuf,
         terminal: &mut QuietTerminal,
         config: &Config,
-        break_signal: Arc<AtomicBool>,
         shared: Arc<Mutex<Shared>>,
         to_claude: ClaudeInput,
     ) -> Result<Self, String> {
@@ -290,7 +283,6 @@ impl InputLine {
         }
         Ok(InputLine {
             shared,
-            break_signal,
             to_claude,
             editor_command,
             full_view,
@@ -316,122 +308,145 @@ impl InputLine {
             },
             label: Line::default(),
             in_view: false,
-            next: Next::Begins,
+            screen: None,
             is_closed: false,
         })
     }
 
-    /// Reads a message, starting from `draft`, while `waiting` requests of Claude's wait, with
-    /// `asking` what the label row says of them and how many more the question view holds, and
-    /// the conversation goes on above it.
-    pub fn read(
+    /// Begins writing a message, from `draft`, for `writing`, with `asking` what the label row
+    /// says of the questions that wait and how many more the question view holds.
+    pub fn begin_message(
         &mut self,
-        waiting: usize,
+        writing: &Writing,
         asking: Option<(String, usize)>,
         draft: &str,
-    ) -> Result<Outcome<String, OnMessage>, String> {
+    ) -> Result<(), String> {
         self.asking = asking.map(|(text, more)| Asking { text, more });
-        self.read_text(&Writing { waiting }, draft)
+        self.begin_text(writing, draft)
     }
 
-    /// Reads the keys of the session's end, whose box stays empty, while Claude finishes its
-    /// work.
-    pub fn read_ending(&mut self) -> Result<Outcome<String, OnEnding>, String> {
-        self.read_text(&Ending, "")
+    /// Begins the session's end, whose box stays empty, while Claude finishes its work.
+    pub fn begin_ending(&mut self) -> Result<(), String> {
+        self.begin_text(&Ending, "")
     }
 
-    /// Reads the box, starting from `draft`, for `reading`.
-    fn read_text<R: Keys>(
-        &mut self,
-        reading: &R,
-        draft: &str,
-    ) -> Result<Outcome<String, R::Effect>, String> {
-        if self.next == Next::Begins {
-            // A command typed for another line has nothing left to act on
-            self.editor.cancel();
-            // The box held an answer in the question view, whose mode and cursor are the
-            // answer's, and else keeps the message as the user left it
-            if self.in_view || self.text() != draft {
-                self.editor.replace(draft);
-            }
+    /// Begins `reading` the box, from `draft`.
+    fn begin_text<R: Keys>(&mut self, reading: &R, draft: &str) -> Result<(), String> {
+        // The box held an answer in the question view, whose mode and cursor are the answer's,
+        // and else keeps the message as the user left it
+        if self.in_view || self.text() != draft {
+            self.editor.replace(draft);
         }
-        let outcome = self.run(reading)?;
-        if self.next == Next::Begins {
-            self.command_line = None;
-        }
-        Ok(outcome.with(self.text()))
+        self.begin(reading)
     }
 
-    /// Reads what the user picks and writes on the question that `view` shows, starting from
-    /// `draft`.
-    pub fn read_question(
-        &mut self,
-        view: View,
-        draft: Draft,
-    ) -> Result<Outcome<Draft, OnQuestion>, String> {
-        if self.next == Next::Begins {
-            self.editor.cancel();
-            self.editor.replace(&draft.text);
-            // The box waits in normal mode while the cursor is on the list
-            if draft.pick.cursor != Cursor::Writing {
-                self.editor.press(&escape());
-            }
-            self.pick = draft.pick;
+    /// Begins answering the question that `answering` shows, from `draft`.
+    pub fn begin_question(&mut self, answering: &Answering, draft: Draft) -> Result<(), String> {
+        self.editor.replace(&draft.text);
+        // The box waits in normal mode while the cursor is on the list
+        if draft.pick.cursor != Cursor::Writing {
+            self.editor.press(&escape());
         }
-        let outcome = self.run(&Answering {
-            view: Box::new(view),
-        })?;
-        Ok(outcome.with(Draft {
-            pick: self.pick.clone(),
-            text: self.text(),
-        }))
+        self.pick = draft.pick;
+        self.begin(answering)
     }
 
-    /// Reads keys for `reading` until one ends the reading.
-    fn run<R: Keys>(&mut self, reading: &R) -> Result<Outcome<(), R::Effect>, String> {
-        let phase = reading.phase();
-        let answers = matches!(phase, Phase::Answering(_));
-        log::record(&Record::Phase(&phase));
-        lock(&self.shared).phase = phase;
-        // A key that waits for its second press goes on waiting through what the session
-        // reports, since the press names a loss that changed meanwhile
-        if self.next == Next::Begins {
-            self.gate.reset();
-        }
-        self.next = Next::Begins;
+    /// Begins `reading`, once a key of the user's ended the reading before, and shows it. What
+    /// the user began in that reading has nothing left to act on: a vi command, the command line
+    /// and a key that waits for its second press.
+    fn begin<R: Keys>(&mut self, reading: &R) -> Result<(), String> {
+        self.editor.cancel();
+        self.command_line = None;
+        self.gate.reset();
+        let answers = self.note_phase(reading);
         if answers != self.in_view {
             self.switch_screen()?;
         }
         self.update_suggestion();
-        self.draw()?;
-        loop {
-            // Taking the signal lets a line opened again for the same question wait for keys
-            if self.break_signal.swap(false, Ordering::Relaxed) {
-                self.next = Next::Resumes;
-                return Ok(Outcome::Break(()));
-            }
-            self.print_output()?;
-            self.drop_lost_confirmation();
-            let took_withdrawn = self.take_withdrawn();
-            if self.update_suggestion() || took_withdrawn || self.make_label() != self.label {
-                self.draw()?;
-            }
-            if !self.poll_event()? {
-                continue;
-            }
-            match self.read_event()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => {
-                    let action = self.begin_key(&key);
-                    if let Some(outcome) = reading.key(self, key, action)? {
-                        return Ok(outcome);
-                    }
-                }
-                Event::Paste(text) if lock(&self.shared).phase.takes_text() => self.paste(&text),
-                Event::WindowResized(size) => self.resize(size.cols, size.rows),
-                _ => continue,
-            }
+        self.draw()
+    }
+
+    /// Takes the next step of writing a message for `writing`, with `asking` as for
+    /// `begin_message`, with an outcome once a key of the user's ends it.
+    pub fn step_message(
+        &mut self,
+        writing: &Writing,
+        asking: Option<(String, usize)>,
+    ) -> Result<Option<Outcome<String, OnMessage>>, String> {
+        self.asking = asking.map(|(text, more)| Asking { text, more });
+        let outcome = self.step(writing)?;
+        Ok(outcome.map(|outcome| outcome.with(self.text())))
+    }
+
+    /// Takes the next step of the session's end, with an outcome once a key of the user's ends
+    /// it.
+    pub fn step_ending(&mut self) -> Result<Option<Outcome<String, OnEnding>>, String> {
+        let outcome = self.step(&Ending)?;
+        Ok(outcome.map(|outcome| outcome.with(self.text())))
+    }
+
+    /// Takes the next step of answering the question that `answering` shows, with an outcome
+    /// once a key of the user's ends it.
+    pub fn step_question(
+        &mut self,
+        answering: &Answering,
+    ) -> Result<Option<Outcome<Draft, OnQuestion>>, String> {
+        let outcome = self.step(answering)?;
+        Ok(outcome.map(|outcome| {
+            outcome.with(Draft {
+                pick: self.pick.clone(),
+                text: self.text(),
+            })
+        }))
+    }
+
+    /// Shows what changed since the last step of `reading`, and acts on what the terminal sent
+    /// within a `TICK`, if anything, with an outcome once a key ends the reading. The main thread
+    /// acts on what Claude Code reports between steps, which never ends a reading, so only the
+    /// user's keys change what the user writes, as docs/design.md tells in "What the user
+    /// writes".
+    fn step<R: Keys>(&mut self, reading: &R) -> Result<Option<Outcome<(), R::Effect>>, String> {
+        if self.screen.is_some() {
+            return self.step_screen().map(|()| None);
+        }
+        // What the reading tells the label row can change between keys, like how many
+        // questions wait
+        self.note_phase(reading);
+        self.print_output()?;
+        self.drop_lost_confirmation();
+        let took_withdrawn = self.take_withdrawn();
+        if self.update_suggestion() || took_withdrawn || self.make_label() != self.label {
             self.draw()?;
         }
+        if !self.poll_event()? {
+            return Ok(None);
+        }
+        match self.read_event()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => {
+                let action = self.begin_key(&key);
+                if let Some(outcome) = reading.key(self, key, action)? {
+                    return Ok(Some(outcome));
+                }
+            }
+            Event::Paste(text) if lock(&self.shared).phase.takes_text() => self.paste(&text),
+            Event::WindowResized(size) => self.resize(size.cols, size.rows),
+            _ => return Ok(None),
+        }
+        // A key can open a screen of the input line's own, which the box waits under
+        if self.screen.is_none() {
+            self.draw()?;
+        }
+        Ok(None)
+    }
+
+    /// Tells the session the phase of `reading`, which the label row and the keys' effects
+    /// read, and whether it answers a question.
+    fn note_phase<R: Keys>(&self, reading: &R) -> bool {
+        let phase = reading.phase();
+        let answers = matches!(phase, Phase::Answering(_));
+        log::record(&Record::Phase(&phase));
+        lock(&self.shared).phase = phase;
+        answers
     }
 
     /// Puts back what a key took back while the box holds a message, and tells whether it put
@@ -926,10 +941,9 @@ impl InputLine {
     }
 
     /// Shows the status of the session as it stands, at the bottom of the terminal's alternate
-    /// screen, until the next key, which only closes it, or until Claude Code asks something.
-    /// The conversation stays as it was on the main screen, and its new lines wait for the
-    /// status to close. A resize meanwhile moves the status to the new bottom and reaches the
-    /// input box once the status closes. The main screen comes back whatever ends the status.
+    /// screen, until the next key, which only closes it. The conversation stays as it was on the
+    /// main screen, and its new lines wait for the status to close. A resize meanwhile moves the
+    /// status to the new bottom.
     ///
     /// The status shows the session as it stands while it is open. Claude Code lists its MCP
     /// servers only once it loaded them, a second or so after it starts, and tells nothing as
@@ -938,7 +952,7 @@ impl InputLine {
         let shared = Arc::clone(&self.shared);
         let to_claude = self.to_claude.clone();
         self.show_screen(
-            &|columns, rows| {
+            Box::new(move |columns, rows| {
                 let lines = {
                     let shared = lock(&shared);
                     status::lines(
@@ -952,8 +966,8 @@ impl InputLine {
                     )
                 };
                 status::screen_rows(&lines, columns, rows)
-            },
-            &|| to_claude.send(&Command::GetMcpStatus),
+            }),
+            Box::new(move || to_claude.send(&Command::GetMcpStatus)),
         )
     }
 
@@ -962,22 +976,23 @@ impl InputLine {
     /// as many rows as it takes. An error takes fewer rows than the screen has, as one of a
     /// program's or a file's does, and a longer one shows from where the screen's top cuts it.
     fn show_error(&mut self, error: &str) -> Result<(), String> {
+        let error = error.to_string();
         self.show_screen(
-            &|columns, _| {
-                let wrapped = wrap::wrap(error, "", 0, None, columns.get());
+            Box::new(move |columns, _| {
+                let wrapped = wrap::wrap(&error, "", 0, None, columns.get());
                 (wrapped.rows.iter())
                     .map(|row| ScreenRow::cut(&row.text, columns))
                     .collect()
-            },
-            &|| Ok(()),
+            }),
+            Box::new(|| Ok(())),
         )
     }
 
-    /// Shows the rows that `rows` lays out for the screen's columns and rows at the bottom of
-    /// the terminal's alternate screen, until the next key or a question from Claude Code closes
-    /// them, drawn again whenever they change, with what `refresh` asks Claude Code for, or
-    /// with the screen's size. The conversation stays as it was on the main screen, which comes
-    /// back once they close.
+    /// Opens a screen of the input line's own, with the rows that `rows` lays out for the
+    /// screen's columns and rows, at the bottom of the terminal's alternate screen, until the
+    /// user's next key closes it. It is drawn again whenever its rows change, with what
+    /// `refresh` asks Claude Code for, or with the screen's size. The conversation stays as it
+    /// was on the main screen, which comes back once it closes.
     fn show_screen(&mut self, rows: ScreenRows, refresh: Refresh) -> Result<(), String> {
         // The question view is on the alternate screen already, and draws itself again after
         let mut out = Vec::new();
@@ -986,61 +1001,60 @@ impl InputLine {
         }
         put!(out, HIDE_CURSOR);
         write_out(&out)?;
-        let shown = self.show_screen_until_closed(rows, refresh);
+        self.screen = Some(Screen {
+            rows,
+            refresh,
+            asked_at: None,
+            drawn: Vec::new(),
+        });
+        Ok(())
+    }
+
+    /// Takes the next step of the open screen: asks with its `refresh` as it opens and every
+    /// `ASK_EVERY`, draws it when it changed, and closes it on the user's next key.
+    fn step_screen(&mut self) -> Result<(), String> {
+        let Some(screen) = &mut self.screen else {
+            return Ok(());
+        };
+        if screen.asked_at.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
+            (screen.refresh)()?;
+            screen.asked_at = Some(Instant::now());
+        }
+        let (width, height) = (self.layout.width, self.layout.height);
+        let columns = NonZeroUsize::new(usize::from(width)).unwrap_or(NonZeroUsize::MIN);
+        let shown: Vec<String> = ((screen.rows)(columns, usize::from(height)).iter())
+            .map(ScreenRow::to_terminal)
+            .collect();
+        let top = height.saturating_sub(u16::try_from(shown.len()).unwrap_or(u16::MAX));
+        let mut frame = Vec::new();
+        put!(frame, CLEAR_SCREEN, move_to(0, top));
+        frame.extend(shown.join("\r\n").as_bytes());
+        if frame != screen.drawn {
+            write_out(&frame)?;
+            screen.drawn = frame;
+        }
+        if !self.poll_event()? {
+            return Ok(());
+        }
+        match self.read_event()? {
+            Event::Key(key) if key.kind == KeyEventKind::Press => self.close_screen(),
+            Event::WindowResized(size) => {
+                self.resize(size.cols, size.rows);
+                Ok(())
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Closes the open screen, and shows again what it covered.
+    fn close_screen(&mut self) -> Result<(), String> {
+        self.screen = None;
         let mut out = Vec::new();
         if !self.in_view {
             put!(out, LEAVE_ALTERNATE_SCREEN);
         }
-        let left = write_out(&out);
-        if let Some((width, height)) = shown? {
-            self.resize(width, height);
-        }
-        left
-    }
-
-    /// Draws the rows that `rows` lays out on the alternate screen until a key or a question from
-    /// Claude Code closes it, asking with `refresh` as it opens and every `ASK_EVERY`. Returns
-    /// the size of the last resize meanwhile, if any.
-    fn show_screen_until_closed(
-        &mut self,
-        rows: ScreenRows,
-        refresh: Refresh,
-    ) -> Result<Option<(u16, u16)>, String> {
-        let (mut width, mut height) = (self.layout.width, self.layout.height);
-        let mut resized = None;
-        let mut asked_at: Option<Instant> = None;
-        // What the screen shows, drawn again only when it changes
-        let mut drawn = Vec::new();
-        while !self.break_signal.load(Ordering::Relaxed) {
-            if asked_at.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
-                refresh()?;
-                asked_at = Some(Instant::now());
-            }
-            let columns = NonZeroUsize::new(usize::from(width)).unwrap_or(NonZeroUsize::MIN);
-            let shown: Vec<String> = (rows(columns, usize::from(height)).iter())
-                .map(ScreenRow::to_terminal)
-                .collect();
-            let top = height.saturating_sub(u16::try_from(shown.len()).unwrap_or(u16::MAX));
-            let mut frame = Vec::new();
-            put!(frame, CLEAR_SCREEN, move_to(0, top));
-            frame.extend(shown.join("\r\n").as_bytes());
-            if frame != drawn {
-                write_out(&frame)?;
-                drawn = frame;
-            }
-            if !self.poll_event()? {
-                continue;
-            }
-            match self.read_event()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => break,
-                Event::WindowResized(size) => {
-                    (width, height) = (size.cols, size.rows);
-                    resized = Some((width, height));
-                }
-                _ => {}
-            }
-        }
-        Ok(resized)
+        write_out(&out)?;
+        self.draw()
     }
 
     /// Shows the full view in less, from its end, where `F` follows the lines that keep coming
@@ -1596,14 +1610,15 @@ impl InputLine {
     }
 }
 
-/// How a reading starts.
-#[derive(Clone, Copy, PartialEq)]
-enum Next {
-    /// Anew, for a reading after a key of the user's ended the last.
-    Begins,
-    /// As the user left the last reading, which the main thread left only to act on what the
-    /// session reports.
-    Resumes,
+/// A screen of the input line's own, like the status, at the bottom of the terminal's alternate
+/// screen, which shows until the user's next key.
+struct Screen {
+    rows: ScreenRows,
+    refresh: Refresh,
+    /// When the screen last asked Claude Code with `refresh`, none before it first did.
+    asked_at: Option<Instant>,
+    /// What the screen shows, written again only when it changes.
+    drawn: Vec<u8>,
 }
 
 impl Drop for InputLine {

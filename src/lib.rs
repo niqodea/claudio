@@ -55,7 +55,6 @@ use std::io::{BufRead, BufReader};
 use std::iter::Peekable;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{self, ChildStderr, ChildStdout, ExitCode, ExitStatus, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
@@ -563,9 +562,8 @@ fn run() -> Result<Exit, String> {
     log::open()?;
     let program = claude_code::program()?;
     let config = Config::read()?;
-    let break_signal = Arc::new(AtomicBool::new(false));
     // Caught before claudio changes the terminal's settings or creates a file
-    let termination = Termination::catch(&break_signal)
+    let termination = Termination::catch()
         .map_err(|error| format!("cannot catch the signals that end claudio: {error}"))?;
     let mut quiet_terminal = QuietTerminal::new()?;
     let prose_wrap = quiet_terminal.ask(config.prose_wrap)?;
@@ -615,7 +613,7 @@ fn run() -> Result<Exit, String> {
         replies_to_shell: true,
     }));
     let (input_sender, inputs) = mpsc::channel();
-    let reader = spawn_reader(from_claude, &shared, &break_signal, input_sender.clone());
+    let reader = spawn_reader(from_claude, &shared, input_sender.clone());
     let errors_shared = Arc::clone(&shared);
     let errors_reader = thread::spawn(move || {
         read_claude_errors(errors_from_claude, &errors_shared);
@@ -631,7 +629,6 @@ fn run() -> Result<Exit, String> {
         full_view.path().to_path_buf(),
         &mut quiet_terminal,
         &config,
-        Arc::clone(&break_signal),
         Arc::clone(&shared),
         to_claude.clone(),
     )?;
@@ -639,7 +636,6 @@ fn run() -> Result<Exit, String> {
         input,
         Arc::clone(&shared),
         (input_sender, inputs),
-        break_signal,
         termination.clone(),
         to_claude,
         &claude,
@@ -877,20 +873,17 @@ fn exit_code(status: ExitStatus) -> u8 {
 /// Shows what Claude Code reports, notes what its calls hold in the cache, and hands the main
 /// thread what it has to act on.
 /// Reads what Claude Code writes on a thread of its own, which hands the main thread what it has
-/// to act on with `input_sender`, and breaks its wait for a key.
+/// to act on with `input_sender`, which the main thread takes between the user's keys.
 fn spawn_reader(
     from_claude: ChildStdout,
     shared: &Arc<Mutex<Shared>>,
-    break_signal: &Arc<AtomicBool>,
     input_sender: mpsc::Sender<Input>,
 ) -> thread::JoinHandle<()> {
     let shared = Arc::clone(shared);
-    let break_signal = Arc::clone(break_signal);
     thread::spawn(move || {
         read_claude(from_claude, &shared, &|input| {
             // The main thread stops reading only on its way out
             let _ = input_sender.send(input);
-            break_signal.store(true, Ordering::Relaxed);
         });
     })
 }

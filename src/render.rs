@@ -813,7 +813,14 @@ impl Output {
         });
     }
 
-    /// Shows the shell command the user ran with `:!`, and how it went.
+    /// Shows the shell command the user ran with `:!` as theirs, with no label for what follows,
+    /// since what follows is Claude's, and the command answers on a line of its own once it
+    /// ends.
+    pub fn show_shell_start(&mut self, command: &str) {
+        self.show_user_line(&command_text(command));
+    }
+
+    /// Shows how the shell command the user ran with `:!` ended.
     pub fn show_shell_run(&mut self, command: &str, run: shell::Run) {
         self.show_aside(Aside::Shell {
             command: command.to_string(),
@@ -846,9 +853,11 @@ impl Output {
                     Err(why) => self.show_notice(Notice::new(NoticeMark::Error, why.as_str())),
                 }
             }
+            // How the command ended answers the command, not Claude, so its mark says so
             Aside::Shell { command, run } => {
-                self.show_command(&command);
-                self.push_shell_run(&run);
+                let name = command.split_whitespace().next().unwrap_or_default();
+                self.reply_label = Some(command_text(name));
+                self.push_shell_run(&command, &run);
             }
         }
         self.has_streamed = has_streamed;
@@ -858,9 +867,10 @@ impl Output {
         self.position = Position::In(Section::Message);
     }
 
-    /// Adds how a shell command ended, as a call's result: its first line of output on screen,
-    /// and the whole output in the full view, since the user read it as it ran.
-    fn push_shell_run(&mut self, run: &shell::Run) {
+    /// Adds how the shell command `command` ended, as a call's result, named by the command, as
+    /// the line stands on its own: its first line of output on screen, and the whole output in
+    /// the full view.
+    fn push_shell_run(&mut self, command: &str, run: &shell::Run) {
         let output = strip_escapes(&run.output);
         let output = output.trim_end();
         let first = output.lines().next().unwrap_or("(no output)");
@@ -868,12 +878,13 @@ impl Output {
             0 => String::new(),
             count => format!(" (+{count} lines)"),
         };
-        let shown = format!("{first}{more}");
+        let summary = format!("{first}{more}");
         let (mark, shown) = match (run.status.success(), run.status.code()) {
-            (true, _) => (CallMark::Succeeded, shown),
-            (false, Some(code)) => (CallMark::Failed, part(&format!("exit {code}"), &shown)),
-            (false, None) => (CallMark::Failed, part("stopped", &shown)),
+            (true, _) => (CallMark::Succeeded, summary),
+            (false, Some(code)) => (CallMark::Failed, parts(&[format!("exit {code}"), summary])),
+            (false, None) => (CallMark::Failed, parts(&["stopped".to_string(), summary])),
         };
+        let shown = part(&command_text(command), &shown);
         self.begin(Section::Tools);
         self.push_noisy(&mark.line(Span::new(shown, SUBDUED)), None);
         for line in output.lines().skip(1) {
@@ -1302,10 +1313,12 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_command_shows_as_a_command_and_a_call_s_result() {
+    fn a_shell_command_shows_as_a_command_then_how_it_ended_on_a_line_of_its_own() {
         let mut output = output_after_message();
         output.take_lines();
+        output.show_command("!git status");
         output.show_shell_run("!git status", shell_run("\x1b[31mone\x1b[0m\ntwo\n", 0));
+        output.show_command("!false");
         output.show_shell_run("!false", shell_run("", 1));
         let text: Vec<String> = output.take_lines().iter().map(Line::text).collect();
         assert_eq!(
@@ -1313,16 +1326,16 @@ mod tests {
             [
                 "›› :!git status",
                 "‹‹ :!git",
-                "✓ one (+1 lines)",
+                "✓ :!git status: one (+1 lines)",
                 "›› :!false",
                 "‹‹ :!false",
-                "✗ exit 1: (no output)",
+                "✗ :!false: exit 1 · (no output)",
             ]
         );
     }
 
     #[test]
-    fn a_shell_command_waits_for_the_text_claude_writes() {
+    fn how_a_shell_command_ended_waits_for_the_text_claude_writes() {
         let mut output = output_after_message();
         output.show_text("One.\n\nTw");
         output.show_shell_run("!true", shell_run("", 0));
@@ -1330,7 +1343,7 @@ mod tests {
         output.show_text_end("");
         let text: Vec<String> = output.take_lines().iter().map(Line::text).collect();
         assert_eq!(text[1..4], ["One.", "", "Two."]);
-        assert_eq!(text[4], "›› :!true");
+        assert!(text[4..].contains(&"✓ :!true: (no output)".to_string()));
     }
 
     #[test]

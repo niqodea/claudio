@@ -55,6 +55,52 @@ The code still says turn wherever it follows Claude Code, whose word it is.
 
 - Ref: <https://code.claude.com/docs/en/interactive-mode>, "When Claude Code sends what you queued", where a message joins the turn that runs, and a command waits for it to end
 
+## What you send
+
+Everything the user sends, a message, a command of Claude Code's or a shell command, waits in one line, in the order sent, and goes to the one that handles it once it reaches the front.
+A message and a command go to Claude Code, and a shell command to the user's shell.
+What comes after a command or a shell command waits until that is done, and a message waits for no message.
+The user can take back the newest item until its handler starts on it, and a stop holds the whole line until the user lets it go on.
+`src/queue.rs` keeps the line, and each rule below gives its reason.
+
+**The order is the order sent, across kinds.**
+Claude Code reads a message beside the next call's result, but runs a command only once Claude is idle, so a message sent after `/model` would reach Claude before the model changes.
+And Claude should read the output of a shell command before the message that asks about it.
+So a command and a shell command hold what comes after them, while messages go on together, since Claude Code keeps their order itself.
+
+- Ref: <https://code.claude.com/docs/en/interactive-mode>, "When Claude Code sends what you queued": messages join Claude's work "within the same turn", while commands and shell commands wait for it to end
+- Ref: <https://github.com/anthropics/claude-code/issues/87037>, where that difference made queued input run out of the order typed
+- Ref: <https://github.com/anthropics/claude-code/issues/105689>, a request to queue commands and messages "that runs in order", which Claude Code's queue answers
+
+**Nothing waits for Claude.**
+Only what the user sent before an item can hold it, so a shell command with nothing before it starts at once, while Claude works too.
+Claude Code's `!` waits for Claude to be idle, which users ask to change.
+
+- Ref: <https://github.com/anthropics/claude-code/issues/34995>, for `!` "even while Claude is actively processing"
+- Ref: <https://github.com/anthropics/claude-code/issues/64105>, where the only ways to run a quick command during Claude's work are to cancel it or to switch to another pane
+
+**A shell command reaches Claude with its output.**
+claudio runs the command itself, as `src/shell.rs` tells, and hands Claude Code the command and its output once it ended, in the messages Claude Code's own `!` writes then.
+Claude reads a command it gets without its output as a request, and runs it itself, which a claudio that handed the command over first showed.
+How claudio hands them over is in "What claudio takes on".
+
+**A stop holds the line.**
+Ctrl+C is what the user presses when something went wrong, so it never lets what they queued run, not even sooner than it would have.
+It holds the whole line instead: what Claude Code has not taken up comes back into the line, in order, and nothing goes, while what the user sends meanwhile joins the back.
+Nothing goes to the box either, which holds one message and could not keep a command in its place.
+Enter on an empty box lets the line go on, on its second press, since a second Enter right after sending would otherwise let it go by accident.
+
+- Ref: Claude Code, whose Esc stops Claude and then sends the next queued message at once, as seen in its terminal
+- Ref: <https://forge.lthn.ai/core/core-agent-ide/commit/f2603a4e505ba3f0c682ee44d2d6c99daf3a1c5c>, Codex's Esc, which takes queued messages back into the composer, as Codex queues no shell command
+- Ref: <https://docs.warp.dev/agents/local-agents/interacting-with-agents/prompt-queueing/>, Warp, which never queues a shell command
+
+**The newest item comes back to where the user wrote it.**
+Ctrl+Q takes back the newest item, a message into the box and a command onto the command line, as long as its handler has not started on it: Claude Code drops an item it holds, of any kind, until it takes it up.
+A shell command starts as it reaches the front, so only one that waits behind another can come back, and one that runs is stopped instead.
+
+- Ref: `SDKControlCancelAsyncMessageRequest` in `sdk.d.ts`, which "drops a pending async user message from the command queue by uuid"
+- Ref: <https://ampcode.com/docs/cli/keybindings>, Amp, which edits a queued message with the arrows
+
 ## The scrollback
 
 The conversation is meant to be read again later, in the scrollback, by search or as a copy.

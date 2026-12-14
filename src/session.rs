@@ -3,9 +3,8 @@
 
 use std::io;
 use std::process::Child;
-use std::slice;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex};
 
 use uuid::Uuid;
@@ -18,6 +17,7 @@ use crate::log::{self, Record};
 use crate::picker::Draft;
 use crate::protocol::{Answer, Ask, AskKind, Command};
 use crate::questions::{Questions, Sent};
+use crate::queue::{Item, Kind};
 use crate::shell;
 use crate::termination::Termination;
 use crate::{Shared, Withdrawal, Withdrawn, lock};
@@ -81,6 +81,13 @@ pub enum Input {
     /// Claude Code works in a way claudio was not made for, as this error says, which ends the
     /// session.
     Incompatible(String),
+    /// What waits in the line may go on, as what held it is done.
+    Flush,
+    /// A shell command ended, as `run` tells.
+    ShellEnded {
+        item: Item,
+        run: shell::Run,
+    },
 }
 
 /// The session while the user talks with Claude, through Claude Code's input.
@@ -89,13 +96,17 @@ pub struct Conversation<'a> {
     to_claude: ClaudeInput,
     claude: &'a Child,
     request_count: u64,
+    /// How a shell command tells the main thread that it ended.
+    to_main: Sender<Input>,
+    /// The shell command that runs, which a stop stops.
+    running: Option<shell::Running>,
 }
 
 impl<'a> Conversation<'a> {
     pub fn new(
         input: InputLine,
         shared: Arc<Mutex<Shared>>,
-        inputs: Receiver<Input>,
+        (to_main, inputs): (Sender<Input>, Receiver<Input>),
         break_signal: Arc<AtomicBool>,
         termination: Termination,
         to_claude: ClaudeInput,
@@ -112,6 +123,8 @@ impl<'a> Conversation<'a> {
             to_claude,
             claude,
             request_count: 0,
+            to_main,
+            running: None,
         }
     }
 
@@ -190,6 +203,14 @@ impl<'a> Conversation<'a> {
                     return Ok(None);
                 }
                 Some(Input::Incompatible(error)) => return Err(error),
+                Some(Input::Flush) => {
+                    self.flush()?;
+                    continue;
+                }
+                Some(Input::ShellEnded { item, run }) => {
+                    self.end_shell(&item, run)?;
+                    continue;
+                }
                 None => {}
             }
             if is_open {
@@ -229,8 +250,12 @@ impl<'a> Conversation<'a> {
         match confirmed.effect() {
             OnMessage::Send(sending) => {
                 self.refuse_questions(questions)?;
-                self.send_message(&sending.text)?;
+                self.submit(Kind::Message, &sending.text)?;
                 return Ok(Some((String::new(), false)));
+            }
+            OnMessage::Release(_) => {
+                lock(&self.session.shared).line.release();
+                self.flush()?;
             }
             // Claude Code runs a command once the turn that runs ends, and cancels the questions
             // that wait for it
@@ -239,7 +264,7 @@ impl<'a> Conversation<'a> {
                 self.run_command(&sending.text)?;
             }
             OnMessage::Stop(stop) => self.stop_turn(stop, questions)?,
-            OnMessage::Pop(id) => self.withdraw(slice::from_ref(id), Withdrawal::Pop)?,
+            OnMessage::Pop(_) => self.pop()?,
             // Stopping is all a forced clear needs: a held clear goes once its tasks end, and a
             // sent one once the turn ends
             OnMessage::Kill { stop, tasks } | OnMessage::ForceClear { stop, tasks } => {
@@ -274,42 +299,116 @@ impl<'a> Conversation<'a> {
         if command == "clear" {
             return self.clear();
         }
-        if let Some(shell) = command.strip_prefix('!') {
-            return self.run_shell(command, shell.trim());
-        }
-        let id = Uuid::new_v4().to_string();
-        lock(&self.session.shared).queue_command(&id, command);
         // Claude Code refuses `/btw` in `claude -p`, but answers its control request,
-        // `side_question`, at once, during a turn too
-        match command.strip_prefix("btw ") {
-            Some(question) => self.send(&Command::SideQuestion { id: &id, question }),
-            None => self.send(&Command::Run { id: &id, command }),
+        // `side_question`, at once, while Claude works too. The answer joins no conversation, so
+        // the question skips the line
+        if let Some(question) = command.strip_prefix("btw ") {
+            let id = Uuid::new_v4().to_string();
+            lock(&self.session.shared).ask_side_question(&id, command);
+            return self.send(&Command::SideQuestion { id: &id, question });
+        }
+        match command.strip_prefix('!') {
+            Some(shell) => self.submit(Kind::Shell, shell.trim()),
+            None => self.submit(Kind::Command, command),
         }
     }
 
-    /// Runs the shell command `shell`, which the user typed as `command`, and hands it to Claude
-    /// Code as its own `!` does, in messages that Claude reads with the next one, or as one,
-    /// when the settings have Claude reply. The conversation shows the command as it ends,
-    /// since Claude Code takes no part in running it.
-    fn run_shell(&mut self, command: &str, shell: &str) -> Result<(), String> {
-        let Some(run) = self.session.input.run_shell(shell)? else {
-            return Ok(());
-        };
-        let mut guard = lock(&self.session.shared);
-        let replies = guard.replies_to_shell;
-        let messages = shell::messages(shell, &run, replies);
-        guard.output.show_shell_run(command, run);
-        drop(guard);
-        let last = messages.len() - 1;
-        for (index, text) in messages.iter().enumerate() {
-            let id = Uuid::new_v4().to_string();
-            self.send(&Command::Append {
-                id: &id,
-                text,
-                should_query: replies && index == last,
-            })?;
+    /// Puts what the user sent at the back of the line, which hands it on at once unless
+    /// something before it holds the line, as `queue.rs` tells.
+    fn submit(&mut self, kind: Kind, text: &str) -> Result<(), String> {
+        {
+            let mut shared = lock(&self.session.shared);
+            // Clear the suggestion before sending, so the box, now empty, never shows the old one
+            shared.suggestion = None;
+            shared.line.push(kind, text);
         }
-        Ok(())
+        self.flush()
+    }
+
+    /// Hands on what the line lets go, in order: a message or a command to Claude Code, and a
+    /// shell command to the user's shell, which starts it at once. Then makes way for the
+    /// messages among it when they wait behind calls that run in the foreground.
+    ///
+    /// Undocumented: [`crate::contract::a_queued_message_is_told_as_claude_reads_it`]
+    fn flush(&mut self) -> Result<(), String> {
+        let ready = lock(&self.session.shared).line.take_ready();
+        for item in &ready {
+            match item.kind {
+                Kind::Message => self.send(&Command::Message {
+                    id: &item.id,
+                    text: &item.text,
+                })?,
+                Kind::Command => self.send(&Command::Run {
+                    id: &item.id,
+                    command: &item.text,
+                })?,
+                Kind::Shell => self.start_shell(item.clone()),
+            }
+        }
+        let plan = lock(&self.session.shared).plan_way();
+        match plan {
+            Some(plan) => self.make_way(&plan),
+            None => Ok(()),
+        }
+    }
+
+    /// Starts the shell command, which the conversation shows as the user's at once, since
+    /// claudio runs it and Claude Code reports nothing of it, and which tells the main thread
+    /// once it ends. A command that cannot start ends at once, with the error as its output.
+    fn start_shell(&mut self, item: Item) {
+        (lock(&self.session.shared).output).show_shell_start(&format!("!{}", item.text));
+        let to_main = self.to_main.clone();
+        let break_signal = Arc::clone(&self.session.break_signal);
+        let text = item.text.clone();
+        let ended_item = item.clone();
+        let started = shell::start(&shell::user_shell(), &text, move |run| {
+            let _ = to_main.send(Input::ShellEnded {
+                item: ended_item,
+                run,
+            });
+            // The main thread waits for a key until something breaks the wait
+            break_signal.store(true, Ordering::Relaxed);
+        });
+        match started {
+            Ok(running) => {
+                self.running = Some(running);
+                lock(&self.session.shared).shell = Some(text);
+            }
+            Err(error) => {
+                let _ = self.to_main.send(Input::ShellEnded {
+                    item,
+                    run: shell::Run::failed(&error),
+                });
+                self.session.break_signal.store(true, Ordering::Relaxed);
+            }
+        }
+    }
+
+    /// Shows how the shell command ended, hands Claude Code the command with its output, as
+    /// Claude Code's `!` does once its command ended, and lets the line go on. Claude replies
+    /// when the settings ask it to, unless a stop ended the command.
+    ///
+    /// Seen with Claude Code: Claude reads a command it gets without its output as a request,
+    /// and runs it itself, so the command never goes before its output
+    fn end_shell(&mut self, item: &Item, run: shell::Run) -> Result<(), String> {
+        self.running = None;
+        let (texts, replies) = {
+            let mut shared = lock(&self.session.shared);
+            shared.shell = None;
+            let replies = shared.replies_to_shell && run.status.code().is_some();
+            let mut texts = shell::input_messages(&item.text, replies);
+            texts.push(shell::result_message(&run));
+            (shared.output).show_shell_run(&format!("!{}", item.text), run);
+            shared.line.finish(&item.id, Kind::Shell);
+            (texts, replies)
+        };
+        let id = Uuid::new_v4().to_string();
+        self.send(&Command::Append {
+            id: &id,
+            texts: &texts,
+            should_query: replies,
+        })?;
+        self.flush()
     }
 
     /// Clears the context now, or once no task runs in the background, as `Shared::hold_clear`
@@ -331,14 +430,14 @@ impl<'a> Conversation<'a> {
         })
     }
 
-    /// Stops Claude's turn as `stop` says: the turn that waits on questions ends as they are
-    /// refused, and another one with an interrupt. The queued messages are taken back first,
-    /// since Claude Code reads what still waits once the turn stops.
+    /// Stops Claude as `stop` says: work that waits on questions ends as they are refused, and
+    /// other work with an interrupt. The line is held first, since Claude Code takes up what
+    /// still waits once Claude stops.
     ///
     /// Undocumented: [`crate::contract::a_refused_calls_result_holds_the_refusal`], where a
     /// refusal with no reason ends the turn
     fn stop_turn(&mut self, stop: &Stopping, questions: &mut Questions) -> Result<(), String> {
-        self.withdraw(&stop.queued, Withdrawal::Stop)?;
+        self.hold()?;
         match stop.how {
             TurnStop::Refuse(_) => self.refuse_questions(questions),
             TurnStop::Interrupt => self.interrupt(),
@@ -390,6 +489,7 @@ impl<'a> Conversation<'a> {
                     (lock(&self.session.shared).withdrawn).push(Withdrawn {
                         text,
                         withdrawal: Withdrawal::Answers,
+                        kind: Kind::Message,
                     });
                     questions.open()
                 }
@@ -412,11 +512,14 @@ impl<'a> Conversation<'a> {
     /// program's in the terminal, since the user has nothing more to say.
     fn end_input(mut self, questions: &mut Questions) -> Result<Option<Ending<'a>>, String> {
         self.refuse_questions(questions)?;
+        if let Some(running) = &self.running {
+            running.stop();
+        }
         let Conversation {
             session,
             to_claude,
             claude,
-            request_count: _,
+            ..
         } = self;
         to_claude.close();
         Ok(Some(Ending { session, claude }))
@@ -434,29 +537,6 @@ impl<'a> Conversation<'a> {
         self.send(&Command::Answer(ask, answer))
     }
 
-    /// Sends the message, which waits in Claude Code's queue until Claude reads it, at once
-    /// while Claude is idle, and the conversation shows it then, as Claude Code tells it. The
-    /// message joins claudio's queue under the lock that notes the tasks, for the reason
-    /// `Shared::plan_way` gives, and makes way when it waits behind calls that run in the
-    /// foreground.
-    ///
-    /// Undocumented: [`crate::contract::a_queued_message_is_told_as_claude_reads_it`]
-    fn send_message(&mut self, text: &str) -> Result<(), String> {
-        let id = Uuid::new_v4().to_string();
-        let plan = {
-            let mut shared = lock(&self.session.shared);
-            // Clear the suggestion before sending, so the box, now empty, never shows the old one
-            shared.suggestion = None;
-            shared.queue_message(&id, text);
-            shared.plan_way()
-        };
-        self.send(&Command::Message { id: &id, text })?;
-        match plan {
-            Some(plan) => self.make_way(&plan),
-            None => Ok(()),
-        }
-    }
-
     /// Sends the moves of `plan`.
     fn make_way(&mut self, plan: &MakeWay) -> Result<(), String> {
         for command in plan.moves() {
@@ -465,13 +545,29 @@ impl<'a> Conversation<'a> {
         Ok(())
     }
 
-    /// Asks Claude Code to take the queued messages `ids` back for the box.
-    fn withdraw(&mut self, ids: &[String], withdrawal: Withdrawal) -> Result<(), String> {
-        lock(&self.session.shared).ask_back(ids, withdrawal);
-        for id in ids {
-            self.send(&Command::Withdraw { message_id: id })?;
+    /// Holds the line, as Ctrl+C does, and stops the shell command that runs: what Claude Code
+    /// has not taken up comes back to the line, and Claude Code drops it.
+    fn hold(&mut self) -> Result<(), String> {
+        let withdrawn = lock(&self.session.shared).line.hold();
+        for item in &withdrawn {
+            self.send(&Command::Withdraw {
+                message_id: &item.id,
+            })?;
+        }
+        if let Some(running) = &self.running {
+            running.stop();
         }
         Ok(())
+    }
+
+    /// Takes the newest item back to where the user wrote it, asking Claude Code to drop it when
+    /// it holds it.
+    fn pop(&mut self) -> Result<(), String> {
+        let id = lock(&self.session.shared).pop();
+        match id {
+            Some(id) => self.send(&Command::Withdraw { message_id: &id }),
+            None => Ok(()),
+        }
     }
 
     /// Stops Claude's turn. An interrupt cancels a question that waits, so callers refuse every
@@ -532,7 +628,9 @@ impl Ending<'_> {
                     | Input::Incompatible(_)
                     | Input::HeldClear
                     | Input::MakeWay(_)
-                    | Input::TurnEnded,
+                    | Input::TurnEnded
+                    | Input::Flush
+                    | Input::ShellEnded { .. },
                 )
                 | None => {}
             }

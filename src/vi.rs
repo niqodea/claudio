@@ -406,17 +406,6 @@ impl Editor {
         self.state = State::Insert(Session::default());
     }
 
-    /// Goes to normal mode, with the cursor on the text's first column. Vim's `P` also leaves the
-    /// cursor on the first of the lines it puts above.
-    /// Ref: <https://vimhelp.org/change.txt.html#P>
-    pub fn go_to_start(&mut self) {
-        self.keys.clear();
-        self.end_session();
-        self.state = State::Normal;
-        self.cursor = 0;
-        self.goal = None;
-    }
-
     /// Inserts pasted text at the cursor, with its line breaks as `\n`.
     pub fn paste(&mut self, text: &str) {
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
@@ -2154,14 +2143,6 @@ mod tests {
         let mut editor = Editor::new("");
         editor.put_above("newest");
         assert_eq!(shown(&editor), "newest|");
-    }
-
-    #[test]
-    fn going_to_the_start_leaves_insert_mode_on_the_first_column() {
-        let mut editor = Editor::new("  first\nsecond");
-        editor.go_to_start();
-        assert_eq!(shown(&editor), "|  first\nsecond");
-        assert_eq!(editor.mode(), Mode::Normal);
     }
 
     #[test]

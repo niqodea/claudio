@@ -345,6 +345,10 @@ fn describe_input(input: &Input) -> Value {
         Input::Closed => json!({"input": "closed"}),
         Input::Terminated => json!({"input": "terminated"}),
         Input::Incompatible(error) => json!({"input": "incompatible", "error": error}),
+        Input::Flush => json!({"input": "flush"}),
+        Input::ShellEnded { item, run } => {
+            json!({"input": "shell_ended", "id": item.id, "code": run.status.code()})
+        }
     }
 }
 

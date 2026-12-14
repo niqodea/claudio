@@ -426,14 +426,14 @@ pub enum Command<'a> {
         id: &'a str,
         command: &'a str,
     },
-    /// Appends a message of the user's that Claude reads with the next one, unless it
-    /// `should_query`, which reads it as a message, as Claude Code's own `!` appends a shell
-    /// command and its output. Claude Code takes it up as any message, at once while Claude is
+    /// Appends a message of the user's, made of `texts`, that Claude reads with the next one,
+    /// unless it `should_query`, which reads it as a message, as Claude Code's own `!` appends a
+    /// shell command and its output. Claude Code takes it up as any message, at once while Claude is
     /// idle, with no call to the API when it does not query.
     /// Ref: `shouldQuery` of `SDKUserMessage` in `sdk.d.ts`
     Append {
         id: &'a str,
-        text: &'a str,
+        texts: &'a [String],
         should_query: bool,
     },
     Answer(&'a Ask, Answer),
@@ -540,13 +540,15 @@ impl Command<'_> {
             }),
             Command::Append {
                 id,
-                text,
+                texts,
                 should_query,
             } => json!({
                 "type": "user",
                 "session_id": "",
                 "uuid": id,
-                "message": {"role": "user", "content": text},
+                "message": {"role": "user", "content": (texts.iter())
+                    .map(|text| json!({"type": "text", "text": text}))
+                    .collect::<Vec<_>>()},
                 "parent_tool_use_id": null,
                 "origin": {"kind": "human"},
                 "shouldQuery": should_query,

@@ -117,11 +117,11 @@ A setting claudio does not know, or a 0, stops claudio with an error that names 
 Keys come in two kinds.
 
 **Session keys** act on the session.
-Session keys work the same in every vi mode. Ctrl+E changes your text through your editor, and Ctrl+Q and the keys that stop Claude add queued messages to it:
+Session keys work the same in every vi mode. Ctrl+E changes your text through your editor, and Ctrl+Q takes back what you sent:
 
 | Key    | Action                                                   |
 | ------ | -------------------------------------------------------- |
-| Ctrl+C | stops Claude, or refuses what Claude asks                |
+| Ctrl+C | stops Claude and `:!`, or refuses what Claude asks       |
 | Ctrl+K | stops everything that runs, in the background too        |
 | Ctrl+D | ends the session, when the input is empty                |
 | Ctrl+L | clears the context with a new session, keeping your text |
@@ -179,8 +179,9 @@ When the loss changes during the wait, the key waits for one press more.
 
 ### Stopping, clearing and ending
 
-Ctrl+C stops Claude and leaves what runs in the background running.
-Ctrl+K stops Claude and every task in the background, and the session goes on.
+Ctrl+C stops Claude and the shell command you run, and leaves what runs in the background running.
+It also holds what you sent that still waits, as [What you send](#what-you-send) tells.
+Ctrl+K stops Claude, your shell command and every task in the background, and the session goes on.
 
 Ctrl+L starts a new session, as Claude Code's `/clear` does, and keeps your text in the box for the new session.
 While tasks run in the background, Ctrl+L waits for them to end before it clears, so their results stay in the session that started them.
@@ -215,10 +216,10 @@ Claude Code runs a command once Claude is idle, and the conversation shows the c
 `/clear` shows as the boundary of the new session, as Ctrl+L does.
 `btw` and a question, like `btw why does this test fail?`, asks Claude a side question at once, while Claude works too, as Claude Code's `/btw` does: Claude answers from the conversation with no tools, and neither the question nor the answer joins the conversation.
 The conversation shows them as a command and its answer, once Claude finishes the text it is writing.
-`!` and a shell command, like `!git status`, runs the command at once, while Claude works too, as vim's `:!` does.
-It runs with your shell, `SHELL`, in the session's directory, on a screen of its own: you see its output as it comes, it can read what you type, and Ctrl+C stops it.
-Once it ends, any key brings back the conversation, which shows the command, like `›› :!git status`, and how it ended, with the first line of its output, and Ctrl+O shows all of it.
-Claude gets the command and its output as Claude Code's own `!` gives them, and replies to them unless `respondToBashCommands` is `false` in your settings.
+`!` and a shell command, like `!git status`, runs the command with your shell, `SHELL`, in the session's directory, while Claude works too.
+The conversation shows it at once, like `›› :!git status`, and how it ended once it ends, with the first line of its output, like `✓ :!git status: On branch main (+4 lines)`, and Ctrl+O shows all of it.
+It runs beside the session, which goes on, with no input, so a command that asks for some gets none, and Ctrl+C stops it.
+Claude gets the command with its output once it ends, as Claude Code's own `!` gives them, and replies to them unless `respondToBashCommands` is `false` in your settings.
 Each command runs in a shell of its own, so a `cd` lasts only for its command, and your aliases are not there.
 Claude Code hands a command it does not know to Claude, as a message.
 So Enter on a command needs a second press when the cache may be cold, as on a message.
@@ -338,16 +339,26 @@ A subagent that Claude resumes with SendMessage keeps its tag, like `○ #0f Sen
 While Claude waits for a call, the label row names its tool and tag, like `running Bash #03`.
 Only the subagents that Claude starts show, since Claude Code does not report the calls of a subagent that another one starts.
 
-### Queued messages
+### What you send
 
-The conversation shows a message you send once Claude reads it, as Claude Code tells it: at once while Claude is idle.
+What you send, a message, a command or a shell command, waits in one line, in the order you sent it, and goes once it reaches the front.
+A message and a command go to Claude Code, and a shell command starts at once.
+What you send after a command or a shell command waits until it is done, so Claude reads the output of `!npm test` before the message you sent after it.
+A message waits for no other message.
+
+The conversation shows a message once Claude reads it, as Claude Code tells it: at once while Claude is idle.
 A message you send while Claude thinks or writes waits in Claude Code's queue, and Claude reads it beside the next call's result, or once Claude is idle.
-While messages wait, the label row counts them, like `2 queued · Ctrl+Q takes back`.
+A command runs once Claude is idle.
+While something waits, the label row counts it, like `2 queued · Ctrl+Q takes back`.
 
-Ctrl+Q takes the newest queued message back into the box, on the lines above your text, with the cursor after it in insert mode.
-Each press takes back the next newest, so the box keeps the messages in the order you sent them.
-A key that stops Claude, like Ctrl+C, Ctrl+K or Ctrl+L, takes every queued message back the same way, with the cursor at the start of the box in normal mode.
+Ctrl+Q takes back the newest of what waits: a message into the box, on the lines above your text, with the cursor after it in insert mode, and a command onto the command line.
+Each press takes back the next newest.
+A shell command that runs cannot come back, and Ctrl+C stops it instead.
 Enter sends what the box holds as one message.
+
+A key that stops Claude, like Ctrl+C, Ctrl+K or Ctrl+L, holds what waits: nothing of it goes, and what you send meanwhile joins it, in order.
+The label row says so in orange, like `3 held · Enter on an empty box sends them · Ctrl+Q takes back`.
+Enter on an empty box sends what is held, on its second press, which the label row asks for with `Enter again sends 3 held`.
 
 When Claude read a message before it could come back, the label row says `already sent` until your next key.
 When Claude Code drops a queued message before Claude reads it, the conversation shows the message, so you can send it again.

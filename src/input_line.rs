@@ -44,8 +44,8 @@ use crate::limits::{Level, limit_level};
 use crate::log::{self, Record};
 use crate::picker::{self, Cursor, Draft, Form, Move, Pick, question_name, request_name};
 use crate::protocol::Command;
+use crate::queue::Kind as ItemKind;
 use crate::render::{Output, Status};
-use crate::shell;
 use crate::status;
 use crate::style::{
     ATTENTION, AWAITS_YOU, DONE_OR_ADDED, FAILED_OR_REMOVED, MARK, PLAIN, STRONG, SUBDUED,
@@ -55,11 +55,11 @@ use crate::terminal::{Events, QuietTerminal, Settings, run_in_terminal};
 use crate::text::{Line, Span, Text, expand_tabs};
 use crate::vi::{Editor, Mode};
 use crate::wording::{
-    EMPTY, GROUP, Hint, PART, claude_marks, command_text, parts, shell_end, user_marks, with_hint,
+    EMPTY, GROUP, Hint, PART, claude_marks, command_text, parts, user_marks, with_hint,
 };
 use crate::work::{Kind, Work};
 use crate::wrap;
-use crate::{Shared, Withdrawal, lock};
+use crate::{Shared, lock};
 
 /// The rows the conversation keeps at least, above the label row and the box.
 const MIN_CONVERSATION_ROWS: u16 = 1;
@@ -419,12 +419,11 @@ impl InputLine {
         }
     }
 
-    /// Puts the messages Claude Code took back out of its queue above the box's text, while the
-    /// box holds a message, and tells whether it put any. A message comes back a few
-    /// milliseconds after its key, sooner than the user types the next one, which would land
-    /// where the cursor was before the message came back. After a stop of the turn, the cursor
-    /// goes to the start in normal mode, which shows the user the box from its first line, as
-    /// the turn they stopped left it.
+    /// Puts back what a key took back while the box holds a message, and tells whether it put
+    /// any: a message into the box, and a command onto the command line, where the user wrote
+    /// each. What comes back arrives a few milliseconds after its key, sooner than the user types
+    /// the next one, which would land where the cursor was before it came back. A command waits
+    /// while the command line holds another, which the user sends or closes first.
     fn take_withdrawn(&mut self) -> bool {
         let withdrawn = {
             let mut shared = lock(&self.shared);
@@ -433,8 +432,29 @@ impl InputLine {
             }
             std::mem::take(&mut shared.withdrawn)
         };
-        put_back(&mut self.editor, &withdrawn);
-        !withdrawn.is_empty()
+        let mut put = false;
+        let mut waiting = Vec::new();
+        for item in withdrawn {
+            match item.kind {
+                ItemKind::Message => {
+                    put_back(&mut self.editor, std::slice::from_ref(&item));
+                    put = true;
+                }
+                ItemKind::Command | ItemKind::Shell if self.command_line.is_some() => {
+                    waiting.push(item);
+                }
+                ItemKind::Command => {
+                    self.command_line = Some(Editor::new(&item.text));
+                    put = true;
+                }
+                ItemKind::Shell => {
+                    self.command_line = Some(Editor::new(&format!("!{}", item.text)));
+                    put = true;
+                }
+            }
+        }
+        lock(&self.shared).withdrawn.splice(0..0, waiting);
+        put
     }
 
     /// Gives the box what Claude Code suggests the user sends next, which shows only while the
@@ -677,10 +697,13 @@ impl InputLine {
         keys::Stakes {
             text,
             held: shared.context.held(Instant::now()),
-            is_working: shared.output.status() != Status::Idle,
+            // A shell command that runs is as much the user's work at hand as Claude's, which
+            // Ctrl+C stops with it
+            is_working: shared.output.status() != Status::Idle || shared.shell.is_some(),
             background,
             queued,
             is_clear_pending: shared.is_clear_pending(),
+            held_items: shared.line.held(),
         }
     }
 
@@ -877,61 +900,6 @@ impl InputLine {
             // Editors end a file with a line break, which the message does not have
             let text = text.strip_suffix('\n').unwrap_or(&text);
             self.editor.replace(text);
-        }
-        Ok(())
-    }
-
-    /// Runs the shell command `command` as vim's `:!` does: on the alternate screen, under the
-    /// command as the user typed it, with the terminal handed over, then waits for a key, so the
-    /// user reads the output before the conversation comes back. Gives none when the shell
-    /// cannot start, which shows as an error.
-    pub fn run_shell(&mut self, command: &str) -> Result<Option<shell::Run>, String> {
-        let mut out = Vec::new();
-        put!(
-            out,
-            ENTER_ALTERNATE_SCREEN,
-            CLEAR_SCREEN,
-            move_to(0, 0),
-            SHOW_CURSOR
-        );
-        out.extend(format!("{}\r\n", command_text(&format!("!{command}"))).as_bytes());
-        write_out(&out)?;
-        let program = shell::user_shell();
-        let run = match shell::run(&program, command, |shell| self.run_program(shell))? {
-            Ok(run) => run,
-            Err(error) => {
-                let mut out = Vec::new();
-                put!(out, LEAVE_ALTERNATE_SCREEN);
-                write_out(&out)?;
-                let program = program.to_string_lossy();
-                self.show_error(&format!("cannot run {program}: {error}"))?;
-                return Ok(None);
-            }
-        };
-        let mut out = Vec::new();
-        put!(out, HIDE_CURSOR);
-        out.extend(format!("\r\n{}", shell_end(run.status.code())).as_bytes());
-        write_out(&out)?;
-        let waited = self.wait_for_key();
-        let mut out = Vec::new();
-        put!(out, LEAVE_ALTERNATE_SCREEN);
-        write_out(&out)?;
-        waited?;
-        Ok(Some(run))
-    }
-
-    /// Waits for a key, or for Claude Code to ask something, and takes the size of a resize
-    /// meanwhile.
-    fn wait_for_key(&mut self) -> Result<(), String> {
-        while !self.break_signal.load(Ordering::Relaxed) {
-            if !self.poll_event()? {
-                continue;
-            }
-            match self.read_event()? {
-                Event::Key(key) if key.kind == KeyEventKind::Press => break,
-                Event::WindowResized(size) => self.resize(size.cols, size.rows),
-                _ => {}
-            }
         }
         Ok(())
     }
@@ -1584,7 +1552,13 @@ impl InputLine {
             self.gate.hint(),
             held,
             self.asking.clone(),
-            describe_work(&shared.output, &shared.work, shared.queued_ids().len()),
+            describe_work(
+                &shared.output,
+                &shared.work,
+                shared.shell.as_deref(),
+                shared.queued_ids().len(),
+                shared.line.held(),
+            ),
         );
         let label = Line::from(waits_on.marks())
             .with_line(budgets)
@@ -2456,12 +2430,30 @@ fn wait(shared: &Shared) -> Wait {
     )
 }
 
-/// What Claude does, none while it waits for the user, which names a call by `work`, then how
-/// many `queued` messages wait for Claude to read them, with the key that takes one back, only
-/// while some do, since none wait nearly always.
-fn describe_work(output: &Output, work: &Work, queued: usize) -> Option<String> {
+/// What Claude does, none while it waits for the user, which names a call by `work`, or else
+/// the `shell` command that runs, then how many items wait in the line, with the key that takes
+/// one back, only while some do, since none wait nearly always. A line that a stop `held` says
+/// so first, with how to let it go on, whatever Claude does, since nothing the user sends goes
+/// until they do.
+fn describe_work(
+    output: &Output,
+    work: &Work,
+    shell: Option<&str>,
+    queued: usize,
+    held: usize,
+) -> Option<String> {
+    let takes_back = Hint::new(SessionKey::Pop.key(), "takes back");
+    if held > 0 {
+        return Some(parts(&[
+            format!("{held} held"),
+            "Enter on an empty box sends them".to_string(),
+            takes_back.to_string(),
+        ]));
+    }
     let doing = match output.status() {
-        Status::Idle => None,
+        Status::Idle => {
+            shell.map(|shell| format!("running {}", command_text(&format!("!{shell}"))))
+        }
         Status::Working => Some("working".to_string()),
         Status::Writing if output.has_waiting_stderr() => {
             Some("writing, stderr waiting".to_string())
@@ -2472,7 +2464,6 @@ fn describe_work(output: &Output, work: &Work, queued: usize) -> Option<String> 
             Some(format!("checking {}", work.name_call(&tool, &call)))
         }
     }?;
-    let takes_back = Hint::new(SessionKey::Pop.key(), "takes back");
     Some(if queued == 0 {
         doing
     } else {
@@ -2486,9 +2477,6 @@ fn describe_work(output: &Output, work: &Work, queued: usize) -> Option<String> 
 fn put_back(editor: &mut Editor, withdrawn: &[crate::Withdrawn]) {
     for message in withdrawn {
         editor.put_above(&message.text);
-        if message.withdrawal == Withdrawal::Stop {
-            editor.go_to_start();
-        }
     }
 }
 
@@ -2510,21 +2498,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_popped_message_goes_above_the_box_to_go_on_and_a_stop_s_to_its_start() {
-        let taken = |text: &str, withdrawal| crate::Withdrawn {
+    fn a_popped_message_goes_above_the_box_to_go_on() {
+        let taken = |text: &str| crate::Withdrawn {
             text: text.to_string(),
-            withdrawal,
+            withdrawal: crate::Withdrawal::Pop,
+            kind: ItemKind::Message,
         };
         let mut editor = Editor::new("draft");
-        put_back(&mut editor, &[taken("newest", Withdrawal::Pop)]);
+        put_back(&mut editor, &[taken("newest")]);
         assert_eq!(editor.text(), "newest\ndraft");
         assert_eq!(
             (editor.cursor(), editor.mode()),
             ("newest".len(), Mode::Insert)
         );
-        put_back(&mut editor, &[taken("first\nsecond", Withdrawal::Stop)]);
-        assert_eq!(editor.text(), "first\nsecond\nnewest\ndraft");
-        assert_eq!((editor.cursor(), editor.mode()), (0, Mode::Normal));
     }
 
     #[test]
@@ -2563,12 +2549,23 @@ mod tests {
             crate::text::Wrap::Edge,
         );
         let work = Work::default();
-        assert_eq!(describe_work(&output, &work, 2), None);
-        output.show_message("hello");
-        assert_eq!(describe_work(&output, &work, 0).as_deref(), Some("working"));
+        assert_eq!(describe_work(&output, &work, None, 2, 0), None);
         assert_eq!(
-            describe_work(&output, &work, 2).as_deref(),
+            describe_work(&output, &work, Some("npm test"), 0, 0).as_deref(),
+            Some("running :!npm test")
+        );
+        output.show_message("hello");
+        assert_eq!(
+            describe_work(&output, &work, None, 0, 0).as_deref(),
+            Some("working")
+        );
+        assert_eq!(
+            describe_work(&output, &work, None, 2, 0).as_deref(),
             Some("working · 2 queued · Ctrl+Q takes back")
+        );
+        assert_eq!(
+            describe_work(&output, &work, None, 3, 3).as_deref(),
+            Some("3 held · Enter on an empty box sends them · Ctrl+Q takes back")
         );
     }
 

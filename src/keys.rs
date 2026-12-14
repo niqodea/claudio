@@ -385,6 +385,8 @@ pub struct Stakes<'a> {
     pub queued: &'a [String],
     /// Whether a clear the user asked for has not reached the new session yet.
     pub is_clear_pending: bool,
+    /// How many items a stop holds in the line, as `queue.rs` tells.
+    pub held_items: usize,
 }
 
 impl Stakes<'_> {
@@ -423,6 +425,8 @@ pub enum OnMessage {
     Stop(Stopping),
     /// Takes the queued message with this id, the newest, back into the box.
     Pop(String),
+    /// Enter on an empty box while a stop holds the line, which lets this many items go on.
+    Release(usize),
     /// Stops everything that runs: the turn that runs, if any, as `stop` says, and the tasks
     /// that run in the background, by their ids, never none, since with none it is a `Stop`.
     Kill {
@@ -535,17 +539,11 @@ pub struct Sending {
     pub is_cold: bool,
 }
 
-/// A stop of Claude's turn while the user writes a message, which also takes the messages
-/// `queued` back into the box, whatever key stops the turn. The user stops a turn that went
-/// wrong, which the messages queued during it may no longer fit, and a message taken back costs
-/// one Enter to send again, where one sent cannot be taken back. Codex takes its queued messages
-/// back the same way when the user stops a turn.
-/// Ref: <https://forge.lthn.ai/core/core-agent-ide/commit/f2603a4e505ba3f0c682ee44d2d6c99daf3a1c5c>,
-/// Codex's "restore them into the composer" on a stop
+/// A stop of Claude while the user writes a message, which also holds the line of what the
+/// user sent, whatever key stops Claude, as docs/design.md's "What you send" tells.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Stopping {
     pub how: TurnStop,
-    pub queued: Vec<String>,
 }
 
 /// How Claude's turn stops: by refusing the questions it waits on, which ends it, or with an
@@ -575,6 +573,7 @@ impl Effect for OnMessage {
             })
             | OnMessage::ForceClear { .. }
             | OnMessage::Pop(_) => None,
+            OnMessage::Release(count) => Some(format!("sends {count} held")),
             OnMessage::Kill { stop, tasks } => {
                 Some(kill_loss(stop.as_ref().map(|stop| stop.how), tasks.len()))
             }
@@ -673,10 +672,7 @@ impl Reading for Writing {
             (0, true) => Some(TurnStop::Interrupt),
             (count, _) => Some(TurnStop::Refuse(count)),
         };
-        let turn_stop = how.map(|how| Stopping {
-            how,
-            queued: stakes.queued.to_vec(),
-        });
+        let turn_stop = how.map(|how| Stopping { how });
         // The box keeps its text for the session the clear starts, as a clear always does
         let sending =
             (!stakes.text.trim().is_empty() && !stakes.is_clear_pending).then(|| Sending {
@@ -705,6 +701,10 @@ impl Reading for Writing {
             Action::Session(SessionKey::Clear) => (stakes.held != Held::Nothing
                 && !stakes.is_clear_pending)
                 .then_some(OnMessage::Clear(turn_stop)),
+            // Enter on an empty box lets a held line go on, which a second press confirms
+            Action::Send if stakes.text.trim().is_empty() && stakes.held_items > 0 => {
+                Some(OnMessage::Release(stakes.held_items))
+            }
             Action::Send => sending.map(OnMessage::Send),
             Action::Run => sending.map(OnMessage::Run),
             Action::Session(SessionKey::Pop) => stakes.queued.last().cloned().map(OnMessage::Pop),
@@ -1134,6 +1134,7 @@ mod tests {
         background: &[],
         queued: &[],
         is_clear_pending: false,
+        held_items: 0,
     };
 
     const COLD: Stakes = Stakes {
@@ -1470,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn every_key_that_stops_the_turn_takes_the_queued_messages_back() {
+    fn every_key_that_stops_claude_stops_it_whatever_waits() {
         let ids = ["older".to_string(), "newest".to_string()];
         let tasks = ["a".to_string()];
         let queued = Stakes {
@@ -1488,7 +1489,6 @@ mod tests {
         };
         let stop = Some(Stopping {
             how: TurnStop::Interrupt,
-            queued: ids.to_vec(),
         });
         let effect = |key, stakes| Writing { waiting: 0 }.effect(Action::Session(key), stakes);
         assert_eq!(
@@ -1535,8 +1535,31 @@ mod tests {
             Writing { waiting: 2 }.effect(stop, WARM),
             Some(OnMessage::Stop(Stopping {
                 how: TurnStop::Refuse(2),
-                queued: Vec::new(),
             }))
         );
+    }
+
+    #[test]
+    fn enter_on_an_empty_box_sends_the_held_line_on_a_second_press() {
+        let held = Stakes {
+            text: "",
+            held_items: 3,
+            ..WARM
+        };
+        let release = Writing { waiting: 0 }.effect(Action::Send, held);
+        assert_eq!(release, Some(OnMessage::Release(3)));
+        assert_eq!(
+            writing(0).loss(Action::Send, held).as_deref(),
+            Some("sends 3 held")
+        );
+        // Text in the box joins the held line instead
+        let text = Stakes {
+            held_items: 3,
+            ..WARM
+        };
+        assert!(matches!(
+            Writing { waiting: 0 }.effect(Action::Send, text),
+            Some(OnMessage::Send(_))
+        ));
     }
 }

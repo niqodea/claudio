@@ -1,18 +1,13 @@
-//! Shell commands the user runs with `:!`, as vim's `:!` runs them, and as Claude Code's `!`
-//! hands them to Claude. claudio runs the command itself, since `claude -p` runs a shell
-//! command into the conversation only for Anthropic's cloud sessions, and hands Claude Code
-//! the messages that its own `!` writes, appended with `shouldQuery`, as the SDK's types say
-//! Claude Code Desktop does for its own bash mode.
-//!
-//! Ref: <https://vimhelp.org/various.txt.html#%3A%21cmd>, vim's `:!`, which runs the command
-//! with the terminal and waits for a key before the editor comes back
-//! Ref: <https://unpkg.com/@anthropic-ai/claude-agent-sdk@0.3.326/sdk.d.ts>, whose
-//! `shouldQuery` appends "without triggering an assistant turn", and whose `resumeSessionAt`
-//! names "`shouldQuery: false` transcript appends (e.g. CCD bash mode)"
+//! Shell commands the user runs with `:!`, which claudio runs itself and hands to Claude as
+//! Claude Code's `!` does, as docs/design.md's "What you send" tells: `claude -p` runs a shell
+//! command into the conversation only for Anthropic's cloud sessions. The command runs beside the
+//! session, which goes on, and the conversation shows how it ended, and the full view what it
+//! wrote.
 
 use std::env;
 use std::ffi::{OsStr, OsString};
-use std::io::{self, Read, Write};
+use std::io::{self, Read};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::process::{self, ExitStatus};
 use std::thread;
 
@@ -38,51 +33,74 @@ pub struct Run {
     pub status: ExitStatus,
 }
 
-/// Runs `command` with `shell`, which reads only the files it reads for every script, like
-/// zsh's `.zshenv`, so the aliases of the user's interactive shell are not there, where
-/// Claude Code's `!` gets them from its snapshot of that shell. An interactive shell would read
-/// them, but bash then warns that it has no job control, since its output is no terminal. The
-/// command gets the terminal as its input, so it can ask for input, and Ctrl+C stops it. What
-/// it writes shows on the terminal as it comes, and comes back in the run. `run` runs the command, and fails the
-/// outer result when the terminal fails, and the inner one when the command cannot start.
+impl Run {
+    /// A command that could not start, with `error` as its output, and the exit code a shell
+    /// gives a command it cannot run.
+    #[must_use]
+    pub fn failed(error: &io::Error) -> Self {
+        Run {
+            output: format!("cannot run the shell: {error}"),
+            status: ExitStatus::from_raw(127 << 8),
+        }
+    }
+}
+
+/// A shell command that runs, which `stop` stops.
+pub struct Running {
+    /// The id of the command's process, and of the process group it leads.
+    process: u32,
+}
+
+impl Running {
+    /// Stops the command with SIGINT, as Ctrl+C does in a terminal, sent to its process group,
+    /// so the programs the shell started stop with it.
+    pub fn stop(&self) {
+        if let Ok(group) = libc::pid_t::try_from(self.process) {
+            // SAFETY: killpg only sends a signal. The group is the command's own, which outlives
+            // its leader until the thread that waits for it has waited
+            unsafe { libc::killpg(group, libc::SIGINT) };
+        }
+    }
+}
+
+/// Starts `command` with `shell`, which reads only the files it reads for every script, like
+/// zsh's `.zshenv`, so the aliases of the user's interactive shell are not there, where Claude
+/// Code's `!` gets them from its snapshot of that shell. The command runs in the session's
+/// directory, in a process group of its own, with no input, so a command that asks for input
+/// gets the end of it rather than waiting for good, as Claude Code's `!` runs it. What it writes
+/// to its output and error output, together and in order, goes to `ended` with how it ended.
 ///
 /// # Errors
 ///
-/// Fails when the pipe for the output cannot be made.
-pub fn run(
+/// Fails when the command cannot start.
+pub fn start(
     shell: &OsStr,
     command: &str,
-    run: impl FnOnce(&mut process::Command) -> Result<io::Result<ExitStatus>, String>,
-) -> Result<io::Result<Run>, String> {
-    let (mut reader, writer) =
-        io::pipe().map_err(|error| format!("cannot read the command's output: {error}"))?;
-    let error_writer = (writer.try_clone())
-        .map_err(|error| format!("cannot read the command's output: {error}"))?;
-    let mut shell = process::Command::new(shell);
-    shell
+    ended: impl FnOnce(Run) + Send + 'static,
+) -> io::Result<Running> {
+    let (mut reader, writer) = io::pipe()?;
+    let mut child = process::Command::new(shell)
         .args(["-c", command])
-        .stdout(writer)
-        .stderr(error_writer);
-    let tee = thread::spawn(move || {
+        .stdin(process::Stdio::null())
+        .stdout(writer.try_clone()?)
+        .stderr(writer)
+        .process_group(0)
+        .spawn()?;
+    let process = child.id();
+    thread::spawn(move || {
         let mut output = Vec::new();
-        let mut buffer = [0; 8192];
-        let mut terminal = io::stdout();
-        while let Ok(count @ 1..) = reader.read(&mut buffer) {
-            let _ = terminal.write_all(&buffer[..count]);
-            let _ = terminal.flush();
-            output.extend_from_slice(&buffer[..count]);
+        // The output ends once every process that holds its pipe ended, which a process the
+        // command left running can delay
+        let _ = reader.read_to_end(&mut output);
+        let status = child.wait();
+        if let Ok(status) = status {
+            ended(Run {
+                output: String::from_utf8_lossy(&output).into_owned(),
+                status,
+            });
         }
-        output
     });
-    let status = run(&mut shell);
-    // The output ends once no one holds its pipe, so the command's copy goes here, and a
-    // process the command left running keeps it open until that process ends too
-    drop(shell);
-    let output = tee.join().unwrap_or_default();
-    Ok(status?.map(|status| Run {
-        output: String::from_utf8_lossy(&output).into_owned(),
-        status,
-    }))
+    Ok(Running { process })
 }
 
 /// The user's shell, or `sh` when `SHELL` names none.
@@ -93,28 +111,35 @@ pub fn user_shell() -> OsString {
         .unwrap_or_else(|| "/bin/sh".into())
 }
 
-/// The messages that Claude Code's `!` appends for `command` and its `run`, in order, which
-/// open with the caveat when Claude does not reply. What the command wrote goes under
-/// `bash-stdout` when it succeeded, with its last line breaks trimmed, and under `bash-stderr`
-/// when it failed, as written. Claude Code writes no exit code, and escapes `&`, `<` and `>`
-/// in the output, but not in the command.
+/// What Claude Code's `!` appends before it runs `command`: the caveat when Claude does not
+/// reply, then the command.
 ///
-/// Seen in Claude Code's transcript of a `!` in its own terminal, with
-/// `respondToBashCommands` on and off
+/// Seen in Claude Code's transcript of a `!` in its own terminal, with `respondToBashCommands`
+/// on and off
 #[must_use]
-pub fn messages(command: &str, run: &Run, replies: bool) -> Vec<String> {
+pub fn input_messages(command: &str, replies: bool) -> Vec<String> {
     let caveat = (!replies).then(|| CAVEAT.to_string());
+    (caveat.into_iter())
+        .chain([format!("<bash-input>{command}</bash-input>")])
+        .collect()
+}
+
+/// What Claude Code's `!` appends once the command ran: what it wrote goes under
+/// `bash-stdout` when it succeeded, with its last line breaks trimmed, and under `bash-stderr`
+/// when it failed, as written. Claude Code writes no exit code, and escapes `&`, `<` and `>` in
+/// the output, but not in the command.
+///
+/// Seen in Claude Code's transcript of a `!` in its own terminal
+#[must_use]
+pub fn result_message(run: &Run) -> String {
     let output = escape(&limit(&run.output));
-    let result = if run.status.success() {
+    if run.status.success() {
         let output = output.trim_end_matches('\n');
         let output = if output.is_empty() { NO_OUTPUT } else { output };
         format!("<bash-stdout>{output}</bash-stdout><bash-stderr></bash-stderr>")
     } else {
         format!("<bash-stdout></bash-stdout><bash-stderr>{output}</bash-stderr>")
-    };
-    (caveat.into_iter())
-        .chain([format!("<bash-input>{command}</bash-input>"), result])
-        .collect()
+    }
 }
 
 /// `output`, cut to its first `MAX_OUTPUT_CHARS` characters, with a line that says how many
@@ -138,8 +163,6 @@ fn escape(text: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::process::ExitStatusExt;
-
     use super::*;
 
     fn run_with(output: &str, code: i32) -> Run {
@@ -149,28 +172,28 @@ mod tests {
         }
     }
 
-    /// The messages of the commands run in Claude Code's terminal, as its transcript
-    /// holds them.
+    /// The messages of the commands run in Claude Code's terminal, as its transcript holds
+    /// them.
     #[test]
     fn the_messages_are_those_of_claude_codes_own_bang() {
+        assert_eq!(
+            input_messages(r#"printf "a<b>&c" >&2"#, false),
+            [CAVEAT, r#"<bash-input>printf "a<b>&c" >&2</bash-input>"#]
+        );
         let failed = run_with(
             "a<b>&c \x1b[31mred\x1b[0m </bash-stdout> é\ne1\ntrail\n\n\n",
             3,
         );
         assert_eq!(
-            messages(r#"printf "a<b>&c" >&2"#, &failed, false),
-            [
-                CAVEAT,
-                r#"<bash-input>printf "a<b>&c" >&2</bash-input>"#,
-                "<bash-stdout></bash-stdout><bash-stderr>a&lt;b&gt;&amp;c \x1b[31mred\x1b[0m &lt;/bash-stdout&gt; é\ne1\ntrail\n\n\n</bash-stderr>",
-            ]
+            result_message(&failed),
+            "<bash-stdout></bash-stdout><bash-stderr>a&lt;b&gt;&amp;c \x1b[31mred\x1b[0m &lt;/bash-stdout&gt; é\ne1\ntrail\n\n\n</bash-stderr>"
         );
         assert_eq!(
-            messages("echo out; echo err >&2", &run_with("out\nerr\n", 0), false)[2],
+            result_message(&run_with("out\nerr\n", 0)),
             "<bash-stdout>out\nerr</bash-stdout><bash-stderr></bash-stderr>"
         );
         assert_eq!(
-            messages("cd sub", &run_with("", 0), false)[2],
+            result_message(&run_with("", 0)),
             "<bash-stdout>(Bash completed with no output)</bash-stdout><bash-stderr></bash-stderr>"
         );
     }
@@ -178,11 +201,8 @@ mod tests {
     #[test]
     fn a_command_claude_replies_to_has_no_caveat() {
         assert_eq!(
-            messages("true", &run_with("", 0), true),
-            [
-                "<bash-input>true</bash-input>",
-                "<bash-stdout>(Bash completed with no output)</bash-stdout><bash-stderr></bash-stderr>",
-            ]
+            input_messages("true", true),
+            ["<bash-input>true</bash-input>"]
         );
     }
 
@@ -196,13 +216,41 @@ mod tests {
 
     #[test]
     fn the_output_is_what_the_command_wrote_to_both_outputs_in_order() {
-        let run = run(
+        let (sender, receiver) = std::sync::mpsc::channel();
+        start(
             "/bin/sh".as_ref(),
             "echo out; echo err >&2; exit 4",
-            |command| Ok(command.status()),
-        );
-        let run = run.unwrap().unwrap();
+            move |run| {
+                let _ = sender.send(run);
+            },
+        )
+        .unwrap();
+        let run = receiver.recv().unwrap();
         assert_eq!(run.output, "out\nerr\n");
         assert_eq!(run.status.code(), Some(4));
+    }
+
+    #[test]
+    fn a_command_that_asks_for_input_gets_its_end() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        start("/bin/sh".as_ref(), "read x; echo got $?", move |run| {
+            let _ = sender.send(run);
+        })
+        .unwrap();
+        assert_eq!(receiver.recv().unwrap().output, "got 1\n");
+    }
+
+    #[test]
+    fn a_stop_ends_the_command_and_what_it_started() {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let running = start("/bin/sh".as_ref(), "sleep 30 | cat", move |run| {
+            let _ = sender.send(run);
+        })
+        .unwrap();
+        running.stop();
+        let run = receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap();
+        assert!(!run.status.success());
     }
 }

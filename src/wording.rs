@@ -368,14 +368,6 @@ pub fn part(subject: &str, text: &str) -> String {
     format!("{subject}: {text}")
 }
 
-/// The line under a shell command's output once it ends, which waits for a key before the
-/// conversation comes back, as vim's `Press ENTER` does after `:!`: how the command ended, by
-/// its exit code, or `stopped` by a signal.
-pub fn shell_end(code: Option<i32>) -> String {
-    let end = code.map_or_else(|| "stopped".to_string(), |code| format!("exit {code}"));
-    format!("{end}{PART}any key goes back")
-}
-
 /// `text`, then the hint of what the user can do about it.
 pub fn with_hint(text: &str, hint: &Hint) -> String {
     format!("{text}{PART}{hint}")

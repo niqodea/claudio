@@ -127,6 +127,7 @@ impl Terminal for Tmux {
     fn press(&self, key: Key) {
         let name = match key {
             Key::Enter => "Enter".to_string(),
+            Key::Escape => "Escape".to_string(),
             Key::Ctrl(letter) => format!("C-{}", letter.to_ascii_lowercase()),
         };
         self.run(&["send-keys", "-t", "main", &name]);

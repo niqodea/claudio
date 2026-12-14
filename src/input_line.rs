@@ -238,6 +238,9 @@ pub struct InputLine {
     /// the scrollback, since a question matters only while it is answered, and the
     /// conversation's new lines wait for the main screen to come back.
     in_view: bool,
+    /// How the next reading starts: anew after a key of the user's ended the last, and else as
+    /// the user left it, as docs/design.md tells in "What the user writes".
+    next: Next,
     is_closed: bool,
 }
 
@@ -313,6 +316,7 @@ impl InputLine {
             },
             label: Line::default(),
             in_view: false,
+            next: Next::Begins,
             is_closed: false,
         })
     }
@@ -342,15 +346,19 @@ impl InputLine {
         reading: &R,
         draft: &str,
     ) -> Result<Outcome<String, R::Effect>, String> {
-        // A command typed for another line has nothing left to act on
-        self.editor.cancel();
-        // The box held an answer in the question view, whose mode and cursor are the answer's,
-        // and else keeps the message as the user left it
-        if self.in_view || self.text() != draft {
-            self.editor.replace(draft);
+        if self.next == Next::Begins {
+            // A command typed for another line has nothing left to act on
+            self.editor.cancel();
+            // The box held an answer in the question view, whose mode and cursor are the
+            // answer's, and else keeps the message as the user left it
+            if self.in_view || self.text() != draft {
+                self.editor.replace(draft);
+            }
         }
         let outcome = self.run(reading)?;
-        self.command_line = None;
+        if self.next == Next::Begins {
+            self.command_line = None;
+        }
         Ok(outcome.with(self.text()))
     }
 
@@ -361,13 +369,15 @@ impl InputLine {
         view: View,
         draft: Draft,
     ) -> Result<Outcome<Draft, OnQuestion>, String> {
-        self.editor.cancel();
-        self.editor.replace(&draft.text);
-        // The box waits in normal mode while the cursor is on the list
-        if draft.pick.cursor != Cursor::Writing {
-            self.editor.press(&escape());
+        if self.next == Next::Begins {
+            self.editor.cancel();
+            self.editor.replace(&draft.text);
+            // The box waits in normal mode while the cursor is on the list
+            if draft.pick.cursor != Cursor::Writing {
+                self.editor.press(&escape());
+            }
+            self.pick = draft.pick;
         }
-        self.pick = draft.pick;
         let outcome = self.run(&Answering {
             view: Box::new(view),
         })?;
@@ -383,8 +393,12 @@ impl InputLine {
         let answers = matches!(phase, Phase::Answering(_));
         log::record(&Record::Phase(&phase));
         lock(&self.shared).phase = phase;
-        // What a waiting key loses can change between readings, as with a question that arrives
-        self.gate.reset();
+        // A key that waits for its second press goes on waiting through what the session
+        // reports, since the press names a loss that changed meanwhile
+        if self.next == Next::Begins {
+            self.gate.reset();
+        }
+        self.next = Next::Begins;
         if answers != self.in_view {
             self.switch_screen()?;
         }
@@ -393,6 +407,7 @@ impl InputLine {
         loop {
             // Taking the signal lets a line opened again for the same question wait for keys
             if self.break_signal.swap(false, Ordering::Relaxed) {
+                self.next = Next::Resumes;
                 return Ok(Outcome::Break(()));
             }
             self.print_output()?;
@@ -1579,6 +1594,16 @@ impl InputLine {
             label
         }
     }
+}
+
+/// How a reading starts.
+#[derive(Clone, Copy, PartialEq)]
+enum Next {
+    /// Anew, for a reading after a key of the user's ended the last.
+    Begins,
+    /// As the user left the last reading, which the main thread left only to act on what the
+    /// session reports.
+    Resumes,
 }
 
 impl Drop for InputLine {

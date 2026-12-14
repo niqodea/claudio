@@ -34,6 +34,7 @@ const STEP_LIMIT: Duration = Duration::from_secs(10);
 #[derive(Clone, Copy)]
 pub enum Key {
     Enter,
+    Escape,
     /// Ctrl with a letter, like Ctrl+C.
     Ctrl(char),
 }
@@ -43,6 +44,7 @@ impl Key {
     fn bytes(self) -> Vec<u8> {
         match self {
             Key::Enter => b"\r".to_vec(),
+            Key::Escape => b"\x1b".to_vec(),
             Key::Ctrl(letter) => vec![letter.to_ascii_lowercase() as u8 & 0x1f],
         }
     }

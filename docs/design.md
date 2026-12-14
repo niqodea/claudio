@@ -150,6 +150,14 @@ Where claudio cannot know where a resize moved its rows, it leaves a copy of its
 The label row and the input box are below the conversation and are drawn again on every key, so they may use the terminal's width.
 The state of the input box, like vi's mode, may even show only through the cursor's shape, since only the person typing needs it.
 
+## What the user writes
+
+Only the user's keys change what the user writes and how: the box, the command line, the pick of a question, a vi command they started, and a key that waits for its second press.
+What Claude Code reports goes on around them, never into them, however often it wakes claudio, since a change the user did not make lands under the keys they type next.
+The one change claudio makes there itself is to put back what a key of the user's took, like a message that Ctrl+Q popped.
+
+- Ref: <https://en.wikipedia.org/wiki/Focus_stealing>, where a program that takes the keyboard while the user types sends their keys somewhere they did not mean
+
 ## Notices
 
 A notice on the label row stays until the user's next key, or until the state it tells of ends, never for a set time.

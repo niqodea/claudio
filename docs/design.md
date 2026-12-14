@@ -59,25 +59,38 @@ The code still says turn wherever it follows Claude Code, whose word it is.
 
 Everything the user sends, a message, a command of Claude Code's or a shell command, waits in one line, in the order sent, and goes to the one that handles it once it reaches the front.
 A message and a command go to Claude Code, and a shell command to the user's shell.
-What comes after a command or a shell command waits until that is done, and a message waits for no message.
+What comes after an item waits until the item is done, which is when it took effect: a message once Claude read it, a command once it ran, and a shell command once it ended.
+Messages that wait next to each other go as one.
 The user can take back the newest item until its handler starts on it, and a stop holds the whole line until the user lets it go on.
 `src/queue.rs` keeps the line, and each rule below gives its reason.
 
 **The order is the order sent, across kinds.**
 Claude Code reads a message beside the next call's result, but runs a command only once Claude is idle, so a message sent after `/model` would reach Claude before the model changes.
 And Claude should read the output of a shell command before the message that asks about it.
-So a command and a shell command hold what comes after them, while messages go on together, since Claude Code keeps their order itself.
+So every item holds what comes after it until it took effect.
+An item that only reached Claude Code is not done: a shell command that went on once the messages before it were sent started before Claude read them, and showed before them in the conversation.
 
 - Ref: <https://code.claude.com/docs/en/interactive-mode>, "When Claude Code sends what you queued": messages join Claude's work "within the same turn", while commands and shell commands wait for it to end
 - Ref: <https://github.com/anthropics/claude-code/issues/87037>, where that difference made queued input run out of the order typed
 - Ref: <https://github.com/anthropics/claude-code/issues/105689>, a request to queue commands and messages "that runs in order", which Claude Code's queue answers
 
-**Nothing waits for Claude.**
-Only what the user sent before an item can hold it, so a shell command with nothing before it starts at once, while Claude works too.
+**Nothing waits for Claude, only for what the user sent before.**
+A shell command with nothing before it starts at once, while Claude works too, and one after a message waits only until Claude reads the message, at its next pause.
 Claude Code's `!` waits for Claude to be idle, which users ask to change.
 
 - Ref: <https://github.com/anthropics/claude-code/issues/34995>, for `!` "even while Claude is actively processing"
 - Ref: <https://github.com/anthropics/claude-code/issues/64105>, where the only ways to run a quick command during Claude's work are to cancel it or to switch to another pane
+
+**Messages that wait together go as one.**
+Messages that wait in the line next to each other, as after a stop, go as one message, joined by line breaks, so Claude reads them together and replies once.
+Handed on one by one, the first would reach a Claude that is idle alone, and the rest would get a reply of their own after it.
+A message the user sends while the one before it waits in Claude Code goes on at once, and Claude Code joins the two itself as it takes them up.
+This follows Claude Code, which also delivers the messages queued during Claude's work as one.
+Codex delivers each queued message as a turn of its own instead, and users of Claude Code ask for that, to queue independent tasks and step away, which claudio does not offer: such tasks go one at a time, each after Claude replied to the one before.
+
+- Ref: <https://github.com/anthropics/claude-code/issues/73661>, which says Claude Code delivers queued messages "at once as a single combined user message", and asks for "one message = one turn" as Codex does
+- Ref: `queued_turn_count` in `sdk.d.ts`, where "Queued sends may coalesce into fewer turns"
+- Ref: <https://www.cuestash.com/guides/steer-vs-queue-ai-coding-agents>, which compares how coding agents queue and steer
 
 **A shell command reaches Claude with its output.**
 claudio runs the command itself, as `src/shell.rs` tells, and hands Claude Code the command and its output once it ended, in the messages Claude Code's own `!` writes then.

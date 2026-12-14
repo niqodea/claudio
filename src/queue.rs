@@ -1,8 +1,7 @@
 //! The line of what the user sends: messages, Claude Code's commands and shell commands, which
 //! go on in the order the user sent them, as docs/design.md's "What you send" tells with its
-//! reasons. claudio hands on what the user sends at once, unless a command or a shell command
-//! before it is not done yet: that holds the line, and what comes after it waits in claudio.
-//! Claude Code keeps the order of the messages it holds, so a message holds nothing.
+//! reasons. Each item holds what comes after it until it is done, and what comes after it waits
+//! in claudio. Messages that wait next to each other go as one.
 
 use std::collections::VecDeque;
 
@@ -24,13 +23,6 @@ pub struct Item {
     pub id: String,
     pub kind: Kind,
     pub text: String,
-}
-
-impl Item {
-    /// Whether what comes after it waits until it is done, as the module tells.
-    fn holds_the_line(&self) -> bool {
-        self.kind != Kind::Message
-    }
 }
 
 #[derive(Default)]
@@ -56,19 +48,25 @@ impl Queue {
         });
     }
 
-    /// Takes what goes to Claude Code now, oldest first: what waits, up to the first command or
-    /// shell command, which then holds the line, and nothing while the line is held. Each gets a
-    /// new id, since one that came back after a stop went with another.
+    /// Takes what goes on now, which then holds the line until it is done, and nothing while
+    /// the line is held. The messages that wait next to each other go as one, joined by line
+    /// breaks, and a message goes on too while the one before it waits in Claude Code, which
+    /// joins them itself as it takes them up. Each gets a new id, since one that came back after
+    /// a stop went with another.
     pub fn take_ready(&mut self) -> Vec<Item> {
         let mut ready = Vec::new();
-        while !self.is_held && self.gate.is_none() {
-            let Some(mut item) = self.waiting.pop_front() else {
+        while !self.is_held {
+            let Some(front) = self.waiting.front() else {
                 break;
             };
-            item.id = new_id();
-            if item.holds_the_line() {
-                self.gate = Some((item.id.clone(), item.kind));
+            let follows_a_message = (self.gate.as_ref())
+                .is_some_and(|(id, kind)| *kind == Kind::Message && self.is_sent(id));
+            if self.gate.is_some() && !(front.kind == Kind::Message && follows_a_message) {
+                break;
             }
+            let mut item = self.take_front();
+            item.id = new_id();
+            self.gate = Some((item.id.clone(), item.kind));
             // A shell command starts as it goes, so nothing of it waits in Claude Code
             if item.kind != Kind::Shell {
                 self.sent.push(item.clone());
@@ -76,6 +74,27 @@ impl Queue {
             ready.push(item);
         }
         ready
+    }
+
+    /// Takes the line's front item, with the messages that wait right after it when it is one.
+    fn take_front(&mut self) -> Item {
+        let Some(mut item) = self.waiting.pop_front() else {
+            unreachable!("the line has a front");
+        };
+        if item.kind == Kind::Message {
+            while let Some(next) = self.waiting.pop_front() {
+                if next.kind != Kind::Message {
+                    self.waiting.push_front(next);
+                    break;
+                }
+                item.text = format!("{}\n{}", item.text, next.text);
+            }
+        }
+        item
+    }
+
+    fn is_sent(&self, id: &str) -> bool {
+        self.sent.iter().any(|item| item.id == id)
     }
 
     /// Notes that Claude Code took up the item `id`, and gives it when it was the user's, with
@@ -96,13 +115,21 @@ impl Queue {
     pub fn drop_sent(&mut self, id: &str) -> Option<Item> {
         let index = self.sent.iter().position(|item| item.id == id)?;
         let item = self.sent.remove(index);
-        self.finish(id, item.kind);
+        self.ungate(id);
         Some(item)
     }
 
+    /// Lets the item `id` that left Claude Code stop holding the line, which then waits for
+    /// what is still before it in Claude Code, if anything.
+    fn ungate(&mut self, id: &str) {
+        if (self.gate.as_ref()).is_some_and(|(gate, _)| gate == id) {
+            self.gate = (self.sent.last()).map(|item| (item.id.clone(), item.kind));
+        }
+    }
+
     /// Notes that the item `id` of `kind` is done, and tells whether that lets what waits behind
-    /// it go. Claude Code completes a shell command's input as it takes it up, while the command
-    /// is done only once it ends, so the kind tells which of the two is done.
+    /// it go: a message once Claude reads it, a command once it ran, and a shell command once it
+    /// ended.
     pub fn finish(&mut self, id: &str, kind: Kind) -> bool {
         let opens = (self.gate.as_ref()).is_some_and(|(gate, gated)| gate == id && *gated == kind);
         if opens {
@@ -140,9 +167,7 @@ impl Queue {
             return Some((item, false));
         }
         let item = self.sent.pop()?;
-        if (self.gate.as_ref()).is_some_and(|(gate, _)| gate == &item.id) {
-            self.gate = None;
-        }
+        self.ungate(&item.id);
         Some((item, true))
     }
 
@@ -172,9 +197,7 @@ impl Queue {
             kind,
             text: text.to_string(),
         };
-        if item.holds_the_line() {
-            self.gate = Some((item.id.clone(), kind));
-        }
+        self.gate = Some((item.id.clone(), kind));
         self.sent.push(item);
     }
 
@@ -198,25 +221,41 @@ mod tests {
     }
 
     #[test]
-    fn messages_go_at_once_together() {
+    fn messages_that_wait_together_go_as_one() {
         let mut queue = Queue::default();
         queue.push(Kind::Message, "one");
         queue.push(Kind::Message, "two");
-        assert_eq!(texts(&queue.take_ready()), ["one", "two"]);
+        assert_eq!(texts(&queue.take_ready()), ["one\ntwo"]);
     }
 
     #[test]
-    fn a_command_holds_what_comes_after_it_until_it_is_done() {
+    fn a_message_goes_on_while_the_one_before_it_waits_in_claude_code() {
+        let mut queue = Queue::default();
+        queue.push(Kind::Message, "one");
+        let first = queue.take_ready();
+        queue.push(Kind::Message, "two");
+        assert_eq!(texts(&queue.take_ready()), ["two"]);
+        queue.push(Kind::Shell, "ls");
+        assert_eq!(queue.take_ready().len(), 0);
+        queue.take_up(&first[0].id);
+        assert!(!queue.finish(&first[0].id, Kind::Message));
+    }
+
+    #[test]
+    fn each_item_holds_what_comes_after_it_until_it_is_done() {
         let mut queue = Queue::default();
         queue.push(Kind::Message, "one");
         queue.push(Kind::Shell, "npm test");
         queue.push(Kind::Message, "fix what fails");
-        let ready = queue.take_ready();
-        assert_eq!(texts(&ready), ["one", "npm test"]);
+        let message = queue.take_ready();
+        assert_eq!(texts(&message), ["one"]);
+        queue.take_up(&message[0].id);
+        assert!(queue.finish(&message[0].id, Kind::Message));
+        let shell = queue.take_ready();
+        assert_eq!(texts(&shell), ["npm test"]);
         assert_eq!(queue.take_ready().len(), 0);
-        assert!(!queue.finish(&ready[1].id, Kind::Message));
-        assert_eq!(queue.take_ready().len(), 0);
-        assert!(queue.finish(&ready[1].id, Kind::Shell));
+        assert!(!queue.finish(&shell[0].id, Kind::Message));
+        assert!(queue.finish(&shell[0].id, Kind::Shell));
         assert_eq!(texts(&queue.take_ready()), ["fix what fails"]);
     }
 
@@ -234,7 +273,7 @@ mod tests {
         queue.push(Kind::Message, "three");
         assert_eq!(queue.held(), 4);
         queue.release();
-        assert_eq!(texts(&queue.take_ready()), ["one", "model sonnet"]);
+        assert_eq!(texts(&queue.take_ready()), ["one"]);
     }
 
     #[test]

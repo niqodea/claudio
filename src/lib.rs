@@ -318,9 +318,10 @@ impl Shared {
 
     /// Shows what the user sent with the id `id` once Claude Code takes it up, where it takes it
     /// up, as docs/design.md tells. Claude Code can take up what a key asked back or a stop
-    /// brought back before the withdrawal arrives, which the label row then says. A shell command
-    /// never waits in Claude Code, so only a message or a command comes here.
-    fn note_read(&mut self, id: &str) {
+    /// brought back before the withdrawal arrives, which the label row then says. A message that
+    /// Claude read lets the line go on, with `forward`. A shell command never waits in Claude
+    /// Code, so only a message or a command comes here.
+    fn note_read(&mut self, id: &str, forward: &dyn Fn(Input)) {
         let (item, is_late) = match self.line.take_up(id) {
             Some(taken) => taken,
             None => match self.take_asked_back(id) {
@@ -332,6 +333,9 @@ impl Shared {
             },
         };
         self.is_withdrawal_late |= is_late;
+        if self.line.finish(&item.id, Kind::Message) {
+            forward(Input::Flush);
+        }
         match item.kind {
             Kind::Message => self.output.show_message(&item.text),
             Kind::Command | Kind::Shell => self.output.show_command(&item.text),
@@ -467,7 +471,7 @@ impl Shared {
             Event::ToolResult(result) => {
                 self.output.show_tool_result(&mut self.work, &result);
             }
-            Event::MessageRead(id) => self.note_read(&id),
+            Event::MessageRead(id) => self.note_read(&id, forward),
             Event::MessageDropped(id) => self.note_dropped(&id, forward),
             // Claude Code runs what the user sent one at a time, so what it finished is the
             // command whose reply shows, if any

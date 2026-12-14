@@ -343,8 +343,9 @@ Only the subagents that Claude starts show, since Claude Code does not report th
 
 What you send, a message, a command or a shell command, waits in one line, in the order you sent it, and goes once it reaches the front.
 A message and a command go to Claude Code, and a shell command starts at once.
-What you send after a command or a shell command waits until it is done, so Claude reads the output of `!npm test` before the message you sent after it.
-A message waits for no other message.
+What you send waits until what you sent before it is done: a message once Claude reads it, a command once it ran, and a shell command once it ended.
+So Claude reads the output of `!npm test` before the message you sent after it, and `!npm test` sent after a message starts once Claude reads the message.
+Messages that wait next to each other go as one, joined by line breaks, and get one reply.
 
 The conversation shows a message once Claude reads it, as Claude Code tells it: at once while Claude is idle.
 A message you send while Claude thinks or writes waits in Claude Code's queue, and Claude reads it beside the next call's result, or once Claude is idle.

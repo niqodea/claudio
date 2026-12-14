@@ -15,6 +15,8 @@
 //!   Ref: <https://chromium.googlesource.com/devtools/devtools-frontend/+/main/docs/styleguide/ux/writing.md>
 //! - Name only what the user knows: Claude, Claude Code, the session, the context, a call, a key,
 //!   and none of claudio's workings, like a kind of message, unless the user can act on it.
+//!   Claude works or is idle, and never has a turn, which is Claude Code's unit and not the
+//!   user's, as docs/design.md tells: `Ctrl+C stops Claude`, not `stops Claude's turn`.
 //!   claudio never names itself in a session, since the user talks to Claude, not to claudio, but
 //!   does in a command the user can run, like `claudio --resume <id>`, where its name is part of
 //!   the command.

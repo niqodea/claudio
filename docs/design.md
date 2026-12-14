@@ -44,6 +44,17 @@ claudio reads a report's structure only where a line needs it, like the answers 
 - Ref: <https://martinfowler.com/bliki/TolerantReader.html>, "only take the elements you need, ignore anything you don't", so as "to allow the provider to make any change that ought not to break your code"
 - Ref: <https://react.dev/reference/react/useOptimistic>, the accepted exception, a prediction shown for speed, which holds only while it waits: "Optimistic state only renders while an Action is in progress"
 
+## Claude works, or waits for you
+
+The user sees Claude work, or wait for them, so claudio tells everything in those terms, and never in Claude Code's turns.
+A turn is one run of Claude's agent loop, from a message until Claude calls no more tools, and it is the unit Claude Code works in: a command like `/model` runs between turns, and an interrupt stops one.
+But a turn takes in what the user sends while it runs, since Claude reads a message beside the next call's result, so one turn can hold many of the user's messages, and where it ends tells the user nothing they can see.
+So no line, key or rule of claudio's names a turn: Ctrl+C stops Claude, and a command waits until Claude is idle.
+A rule of claudio's own, like the order in which what the user sends reaches Claude, rests on what the user sends and sees, never on where a turn ends.
+The code still says turn wherever it follows Claude Code, whose word it is.
+
+- Ref: <https://code.claude.com/docs/en/interactive-mode>, "When Claude Code sends what you queued", where a message joins the turn that runs, and a command waits for it to end
+
 ## The scrollback
 
 The conversation is meant to be read again later, in the scrollback, by search or as a copy.

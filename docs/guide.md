@@ -356,6 +356,8 @@ While something waits, the label row counts it, like `2 queued · Ctrl+Q pops`.
 
 Ctrl+Q pops the newest of what waits: a message into the box, on the lines above your text, with the cursor after it in insert mode, and a command onto the command line.
 Each press pops the next newest.
+A message Claude Code already holds comes back once Claude Code drops it, usually at once: meanwhile the label row says `pop waits for Claude Code · Ctrl+C stops`, and what you type waits, then lands after the message.
+Ctrl+C stops waiting, and the message then shows in the conversation as dropped, never in the box.
 A shell command that runs cannot be popped: Ctrl+C stops it, and Ctrl+Z moves it to the background, where it goes on and what waits behind it goes on too.
 While it runs, the label row shows the key, like `running :!npm · Ctrl+Z backgrounds`, since your message waits for it, while a call of Claude's moves to the background by itself when you send a message.
 Claude gets its output once it ends, wherever it ran. While it runs in the background, `B` counts it, and Ctrl+K stops it.

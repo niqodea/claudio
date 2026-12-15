@@ -11,6 +11,7 @@
 //! writing shows above the label row until it ends, and together they are the live rows, which
 //! each frame erases and draws again, after climbing back to the first of them as `climb` tells.
 
+use std::collections::VecDeque;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -194,6 +195,9 @@ pub struct InputLine {
     original_settings: Settings,
     /// What the terminal sends.
     events: Events,
+    /// What the terminal sent while Ctrl+Q waited for Claude Code, in order, which acts once
+    /// the popped item is back, as the keys a shell reads after a command that ran.
+    typed_ahead: VecDeque<Event>,
     /// The rows the user chose for the input box, which a short screen gives fewer.
     input_rows: NonZeroU16,
     /// Whether the line Claude still writes shows among the live rows, or waits until it ends.
@@ -288,6 +292,7 @@ impl InputLine {
             full_view,
             original_settings: terminal.original(),
             events: terminal.events(),
+            typed_ahead: VecDeque::new(),
             input_rows: config.input_rows,
             stream: config.stream,
             editor: Editor::new(""),
@@ -414,14 +419,22 @@ impl InputLine {
         self.note_phase(reading);
         self.print_output()?;
         self.drop_lost_confirmation();
+        // Checked before what came back is taken, since Claude Code's answer to a pop puts the
+        // item back and ends the wait at once
+        let is_taking_back = lock(&self.shared).is_taking_back();
         let took_withdrawn = self.take_withdrawn();
         if self.update_suggestion() || took_withdrawn || self.make_label() != self.label {
             self.draw()?;
         }
-        if !self.poll_event()? {
-            return Ok(None);
+        if is_taking_back {
+            return self.wait_for_pop().map(|()| None);
         }
-        match self.read_event()? {
+        let event = match self.typed_ahead.pop_front() {
+            Some(event) => event,
+            None if self.poll_event()? => self.read_event()?,
+            None => return Ok(None),
+        };
+        match event {
             Event::Key(key) if key.kind == KeyEventKind::Press => {
                 let action = self.begin_key(&key);
                 if let Some(outcome) = reading.key(self, key, action)? {
@@ -439,6 +452,33 @@ impl InputLine {
         Ok(None)
     }
 
+    /// Keeps what the terminal sent within a `TICK` for once Claude Code answers the pop the
+    /// input line waits for, so the keys typed after Ctrl+Q land where they would had the
+    /// popped item come back at the key. Ctrl+C stops the wait, and a resize acts at once.
+    fn wait_for_pop(&mut self) -> Result<(), String> {
+        if !self.poll_event()? {
+            return Ok(());
+        }
+        let stop = SessionKey::Stop.key();
+        match self.read_event()? {
+            Event::Key(key)
+                if key.kind == KeyEventKind::Press
+                    && (key.code, key.modifiers) == (stop.code, stop.modifiers) =>
+            {
+                lock(&self.shared).stop_taking_back();
+                self.draw()
+            }
+            Event::WindowResized(size) => {
+                self.resize(size.cols, size.rows);
+                Ok(())
+            }
+            event => {
+                self.typed_ahead.push_back(event);
+                Ok(())
+            }
+        }
+    }
+
     /// Tells the session the phase of `reading`, which the label row and the keys' effects
     /// read, and whether it answers a question.
     fn note_phase<R: Keys>(&self, reading: &R) -> bool {
@@ -451,9 +491,9 @@ impl InputLine {
 
     /// Puts back what a key took back while the box holds a message, and tells whether it put
     /// any: a message into the box, and a command onto the command line, where the user wrote
-    /// each. What comes back arrives a few milliseconds after its key, sooner than the user types
-    /// the next one, which would land where the cursor was before it came back. A command waits
-    /// while the command line holds another, which the user sends or closes first.
+    /// each. The keys typed after the pop wait until it is back, as `wait_for_pop` keeps them.
+    /// A command waits while the command line holds another, which the user sends or closes
+    /// first.
     fn take_withdrawn(&mut self) -> bool {
         let withdrawn = {
             let mut shared = lock(&self.shared);
@@ -1584,6 +1624,7 @@ impl InputLine {
             running_indicator('B', commands + shared.background_shells.len()),
         ]);
         let waits_on = waits_on(
+            shared.is_taking_back(),
             self.gate.hint(),
             held,
             self.asking.clone(),
@@ -1939,6 +1980,8 @@ fn running_indicator(letter: char, count: usize) -> Span {
 /// shape with a label that "doesn't usually adopt the indicator color to prevent visual overload"
 #[derive(Debug, PartialEq)]
 enum WaitsOn<'a> {
+    /// Ctrl+Q, for Claude Code to drop what it popped, while the keys wait.
+    Pop,
     /// A key that waits for its second press.
     SecondPress(Hint<'a>),
     /// A clear or the end that waits for Claude's work.
@@ -1958,7 +2001,7 @@ impl WaitsOn<'_> {
         match self {
             WaitsOn::SecondPress(_) | WaitsOn::Request(_) | WaitsOn::Idle => true,
             WaitsOn::Held(held) => held.wait.may_never_end(),
-            WaitsOn::Work(_) => false,
+            WaitsOn::Pop | WaitsOn::Work(_) => false,
         }
     }
 
@@ -1981,13 +2024,16 @@ impl WaitsOn<'_> {
         let style = match &self {
             WaitsOn::Request(_) => AWAITS_YOU,
             WaitsOn::SecondPress(_) | WaitsOn::Held(_) if self.is_yours() => ATTENTION,
-            WaitsOn::SecondPress(_) | WaitsOn::Held(_) | WaitsOn::Work(_) | WaitsOn::Idle => {
-                SUBDUED_ON_BAR
-            }
+            WaitsOn::Pop
+            | WaitsOn::SecondPress(_)
+            | WaitsOn::Held(_)
+            | WaitsOn::Work(_)
+            | WaitsOn::Idle => SUBDUED_ON_BAR,
         };
         let stops = Hint::new(SessionKey::Stop.key(), "stops");
         let opens = Hint::new(SessionKey::Questions.key(), "opens");
         let text = match self {
+            WaitsOn::Pop => with_hint("pop waits for Claude Code", &stops),
             WaitsOn::SecondPress(hint) => hint.to_string(),
             WaitsOn::Held(held) => with_hint(&held.text(), &stops),
             WaitsOn::Request(Asking { text, more: 0 }) => with_hint(&text, &opens),
@@ -2041,12 +2087,14 @@ impl Held {
 /// key is the user's latest. `asking` is the oldest request that waits, and `work` what Claude
 /// does, none while it is idle.
 fn waits_on(
+    is_taking_back: bool,
     second_press: Option<Hint<'_>>,
     held: Option<Held>,
     asking: Option<Asking>,
     work: Option<String>,
 ) -> WaitsOn<'_> {
-    (second_press.map(WaitsOn::SecondPress))
+    (is_taking_back.then_some(WaitsOn::Pop))
+        .or_else(|| second_press.map(WaitsOn::SecondPress))
         .or_else(|| held.map(WaitsOn::Held))
         .or_else(|| asking.map(WaitsOn::Request))
         .or_else(|| work.map(WaitsOn::Work))
@@ -2627,22 +2675,26 @@ mod tests {
         let oldest = || Some(asking("asking to run Bash", 0));
         let work = || Some("running Bash #03".to_string());
         assert_eq!(
-            waits_on(Some(press()), clear(), oldest(), work()),
+            waits_on(true, Some(press()), clear(), oldest(), work()),
+            WaitsOn::Pop
+        );
+        assert_eq!(
+            waits_on(false, Some(press()), clear(), oldest(), work()),
             WaitsOn::SecondPress(press())
         );
         assert_eq!(
-            waits_on(None, clear(), oldest(), work()),
+            waits_on(false, None, clear(), oldest(), work()),
             WaitsOn::Held(held(HeldAction::Clear, Wait::BackgroundTasks))
         );
         assert_eq!(
-            waits_on(None, None, oldest(), work()),
+            waits_on(false, None, None, oldest(), work()),
             WaitsOn::Request(asking("asking to run Bash", 0))
         );
         assert_eq!(
-            waits_on(None, None, None, work()),
+            waits_on(false, None, None, None, work()),
             WaitsOn::Work("running Bash #03".to_string())
         );
-        assert_eq!(waits_on(None, None, None, None), WaitsOn::Idle);
+        assert_eq!(waits_on(false, None, None, None, None), WaitsOn::Idle);
     }
 
     #[test]
@@ -2656,6 +2708,14 @@ mod tests {
         assert_eq!(
             row(WaitsOn::SecondPress(press)),
             shows("››", "Ctrl+K again stops 1 background task", ATTENTION)
+        );
+        assert_eq!(
+            row(WaitsOn::Pop),
+            shows(
+                "‹‹",
+                "pop waits for Claude Code · Ctrl+C stops",
+                SUBDUED_ON_BAR
+            )
         );
         let held_on = |action, wait| row(WaitsOn::Held(held(action, wait)));
         assert_eq!(

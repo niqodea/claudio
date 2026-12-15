@@ -29,7 +29,8 @@
 //! The message `Reply slowly` gets the text `slowly`, streamed, then held for 3 seconds before
 //! the turn ends. A message sent meanwhile waits in the fake's queue, and those that waited get
 //! the text `ok` together, in a turn of their own after it, as Claude Code does. Until then, a
-//! withdrawal takes a message back out of the queue.
+//! withdrawal takes a message back out of the queue. `FAKE_WITHDRAW_DELAY` is how many seconds
+//! the fake waits before it answers a withdrawal, none when unset.
 //! The message `Suggest` gets the text `ok`, and after the turn's result, the suggestion
 //! `Run the tests next`.
 //! The message `Write prose and code` gets a heading, a paragraph, a list item and a quote, each
@@ -467,6 +468,11 @@ impl Fake {
         let id = message["request"]["message_uuid"]
             .as_str()
             .unwrap_or_default();
+        let delay = env::var("FAKE_WITHDRAW_DELAY")
+            .ok()
+            .and_then(|delay| delay.parse().ok())
+            .unwrap_or(0.0);
+        thread::sleep(Duration::from_secs_f64(delay));
         let withdrawn = self.slow.as_ref().is_some_and(|(queue, _)| {
             let mut queue = queue.lock().expect("the queue's lock");
             let Some(waiting) = queue.as_mut() else {

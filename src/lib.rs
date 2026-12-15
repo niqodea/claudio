@@ -49,7 +49,6 @@ mod wrap;
 #[cfg(feature = "wezterm")]
 use wezterm_term as _;
 
-use std::collections::VecDeque;
 use std::env;
 use std::io::{BufRead, BufReader};
 use std::iter::Peekable;
@@ -111,11 +110,16 @@ struct Shared {
     shell: Option<String>,
     /// The ids of the user's shell commands that run in the background, after Ctrl+Z.
     background_shells: Vec<String>,
-    /// What Ctrl+Q popped that Claude Code still holds, in the order of the presses, until it goes
-    /// back to where the user wrote it. It goes back only once Claude Code dropped it, rather than
+    /// What Ctrl+Q popped that Claude Code still holds, until Claude Code drops it or takes it
+    /// up. It goes back to where the user wrote it only once Claude Code dropped it, rather than
     /// at the key, since Claude can read a message before the withdrawal arrives, and the box
     /// would then hold a message Claude read, which a careless Enter sends twice.
-    taking_back: VecDeque<AskedBack>,
+    taking_back: Vec<Item>,
+    /// The id of the popped item the input line waits for, which reads no key meanwhile, so the
+    /// keys typed after Ctrl+Q act once the item is back, as docs/design.md tells in "What the
+    /// user writes". None once Claude Code answered, or once Ctrl+C stopped the wait, after which
+    /// a drop of the item only shows in the conversation.
+    awaited: Option<String>,
     /// What Ctrl+Q popped or a withdrawn request kept that has not gone back to where the user
     /// wrote it yet, in the order of the keys.
     withdrawn: Vec<Withdrawn>,
@@ -125,14 +129,6 @@ struct Shared {
     /// Whether Claude read a message that the user popped before Claude Code could drop it
     /// back, which the label row says until the user's next key.
     is_withdrawal_late: bool,
-}
-
-/// What a pop asked Claude Code to drop, which waits in Claude Code's queue until Claude Code drops it, which
-/// makes it `is_taken`, or takes it up, which takes it out of `Shared::taking_back`, as Claude
-/// Code can tell before it answers the request.
-struct AskedBack {
-    message: Item,
-    is_taken: bool,
 }
 
 /// A side question the user asked, written as the command, by the id claudio sent it with.
@@ -249,15 +245,25 @@ impl Shared {
     }
 
     /// Takes the item `id` out of what a pop asked Claude Code to drop, when it is there.
+    /// The input line stops waiting for it.
     fn take_asked_back(&mut self, id: &str) -> Option<Item> {
-        let index = (self.taking_back.iter()).position(|asked| asked.message.id == id)?;
-        Some(self.taking_back.remove(index)?.message)
+        let index = (self.taking_back.iter()).position(|item| item.id == id)?;
+        if self.awaited.as_deref() == Some(id) {
+            self.awaited = None;
+        }
+        Some(self.taking_back.remove(index))
     }
 
-    /// The item `id` that a pop asked Claude Code to drop, until it goes back to where the user
-    /// wrote it.
-    fn asked_back(&mut self, id: &str) -> Option<&mut AskedBack> {
-        (self.taking_back.iter_mut()).find(|asked| asked.message.id == id)
+    /// Whether the input line waits for Claude Code to answer a pop, and reads no key.
+    pub fn is_taking_back(&self) -> bool {
+        self.awaited.is_some()
+    }
+
+    /// Stops the input line's wait for the pop Claude Code has not answered, at Ctrl+C. The item
+    /// then never goes back to the box: the conversation shows that Claude Code dropped it, or
+    /// that Claude read it.
+    pub fn stop_taking_back(&mut self) {
+        self.awaited = None;
     }
 
     /// Puts the side question `id`, which the user asked, among those Claude has yet to answer.
@@ -302,10 +308,7 @@ impl Shared {
         let (item, is_late) = match self.line.take_up(id) {
             Some(taken) => taken,
             None => match self.take_asked_back(id) {
-                Some(item) => {
-                    self.release_withdrawn();
-                    (item, true)
-                }
+                Some(item) => (item, true),
                 None => return,
             },
         };
@@ -329,18 +332,20 @@ impl Shared {
     ///
     /// Undocumented: [`crate::contract::a_queued_message_is_withdrawn_until_claude_reads_it`]
     fn note_dropped(&mut self, id: &str, forward: &dyn Fn(Input)) {
-        if let Some(asked) = self.asked_back(id) {
-            asked.is_taken = true;
-            self.release_withdrawn();
+        let is_awaited = self.awaited.as_deref() == Some(id);
+        if let Some(item) = self.take_asked_back(id) {
+            if is_awaited {
+                self.withdrawn.push(Withdrawn {
+                    text: item.text,
+                    kind: item.kind,
+                });
+            } else {
+                self.output.show_dropped_message(&dropped_text(item));
+            }
             return;
         }
         if let Some(item) = self.line.drop_sent(id) {
-            let text = match item.kind {
-                Kind::Message => item.text,
-                Kind::Command => wording::command_text(&item.text),
-                Kind::Shell => wording::command_text(&format!("!{}", item.text)),
-            };
-            self.output.show_dropped_message(&text);
+            self.output.show_dropped_message(&dropped_text(item));
             forward(Input::Flush);
         }
     }
@@ -356,7 +361,7 @@ impl Shared {
 
     /// Takes the newest item that Claude Code has not taken up back to where the user wrote it:
     /// at once when it waits in claudio, or once Claude Code drops it, for which the main thread
-    /// asks with the id it gives.
+    /// asks with the id it gives, while the input line waits.
     fn pop(&mut self) -> Option<String> {
         let (item, is_sent) = self.line.pop()?;
         if !is_sent {
@@ -367,24 +372,9 @@ impl Shared {
             return None;
         }
         let id = item.id.clone();
-        self.taking_back.push_back(AskedBack {
-            message: item,
-            is_taken: false,
-        });
+        self.awaited = Some(id.clone());
+        self.taking_back.push(item);
         Some(id)
-    }
-
-    /// Gives back what the pops asked for, in the order of the keys, as far as Claude Code
-    /// dropped it, so an undo of the box takes out one key's item at a time.
-    fn release_withdrawn(&mut self) {
-        while (self.taking_back.front()).is_some_and(|asked| asked.is_taken) {
-            if let Some(asked) = self.taking_back.pop_front() {
-                self.withdrawn.push(Withdrawn {
-                    text: asked.message.text,
-                    kind: asked.message.kind,
-                });
-            }
-        }
     }
 
     /// The ids of what the user sent that can still be popped, oldest first.
@@ -607,7 +597,8 @@ fn run() -> Result<Exit, String> {
         side_questions: Vec::new(),
         shell: None,
         background_shells: Vec::new(),
-        taking_back: VecDeque::new(),
+        taking_back: Vec::new(),
+        awaited: None,
         withdrawn: Vec::new(),
         is_withdrawal_late: false,
         replies_to_shell: true,
@@ -940,6 +931,16 @@ fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     shared.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// How the conversation names `item`, which Claude Code dropped: a message as written, and a
+/// command as the user typed it.
+fn dropped_text(item: Item) -> String {
+    match item.kind {
+        Kind::Message => item.text,
+        Kind::Command => wording::command_text(&item.text),
+        Kind::Shell => wording::command_text(&format!("!{}", item.text)),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::cell::RefCell;
@@ -971,7 +972,8 @@ mod tests {
             side_questions: Vec::new(),
             shell: None,
             background_shells: Vec::new(),
-            taking_back: VecDeque::new(),
+            taking_back: Vec::new(),
+            awaited: None,
             withdrawn: Vec::new(),
             is_withdrawal_late: false,
             replies_to_shell: true,
@@ -1050,9 +1052,9 @@ mod tests {
         let [first, second] = contract::QUEUED_MESSAGE_IDS;
         queue(&mut shared, first, "first");
         queue(&mut shared, second, "second");
+        // The input line reads no key while a pop waits, so the user pops once here
         shared.pop();
         assert_eq!(shared.queued_ids(), [first]);
-        shared.pop();
         let events = (contract::withdrawn_messages().iter())
             .flat_map(|line| read_events(line).expect("a readable line"))
             .collect();
@@ -1061,7 +1063,6 @@ mod tests {
             .map(|message| message.text.as_str())
             .collect();
         assert_eq!(withdrawn, ["second"]);
-        assert!(shared.is_withdrawal_late);
         assert_eq!(shared.line.ids().len(), 0);
         let lines: Vec<String> = (shared.output.take_lines().iter())
             .map(text::Line::text)
@@ -1097,20 +1098,49 @@ mod tests {
     }
 
     #[test]
-    fn the_box_gets_each_keys_item_in_the_order_of_the_keys_whatever_order_the_answers_come_in() {
+    fn the_input_line_waits_for_a_popped_message_until_claude_code_drops_it() {
         let mut shared = shared();
         queue(&mut shared, "a", "first");
-        queue(&mut shared, "b", "second");
         shared.pop();
-        shared.pop();
-        let withdrawn = |id: &str| Event::MessageDropped(id.to_string());
-        note_all(&mut shared, vec![withdrawn("a")]);
+        assert!(shared.is_taking_back());
         assert_eq!(shared.withdrawn.len(), 0);
-        note_all(&mut shared, vec![withdrawn("b")]);
+        note_all(&mut shared, vec![Event::MessageDropped("a".to_string())]);
+        assert!(!shared.is_taking_back());
         let withdrawn: Vec<&str> = (shared.withdrawn.iter())
             .map(|message| message.text.as_str())
             .collect();
-        assert_eq!(withdrawn, ["second", "first"]);
+        assert_eq!(withdrawn, ["first"]);
+    }
+
+    #[test]
+    fn the_input_line_stops_waiting_for_a_popped_message_that_claude_reads() {
+        let mut shared = shared();
+        queue(&mut shared, "a", "first");
+        shared.pop();
+        note_all(&mut shared, vec![Event::MessageRead("a".to_string())]);
+        assert!(!shared.is_taking_back());
+        assert_eq!(shared.withdrawn.len(), 0);
+        assert!(shared.is_withdrawal_late);
+    }
+
+    #[test]
+    fn a_pop_whose_wait_ctrl_c_stopped_never_reaches_the_box() {
+        let mut shared = shared();
+        queue(&mut shared, "a", "first");
+        shared.pop();
+        shared.stop_taking_back();
+        assert!(!shared.is_taking_back());
+        note_all(&mut shared, vec![Event::MessageDropped("a".to_string())]);
+        assert_eq!(shared.withdrawn.len(), 0);
+        let lines: Vec<String> = (shared.output.take_lines().iter())
+            .map(text::Line::text)
+            .collect();
+        assert!(
+            lines
+                .iter()
+                .any(|line| line.contains("Claude Code dropped your message"))
+        );
+        assert!(lines.iter().any(|line| line.contains("first")));
     }
 
     #[test]

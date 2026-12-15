@@ -8,8 +8,8 @@ use std::path::Path;
 
 use common::{Key, Start, Terminal, quote};
 
-/// The end of a `:&` command wakes the main thread, as anything Claude Code reports does, like
-/// Claude going idle, which once closed the command line under the user's keys.
+/// The end of a `:&` command wakes the main thread, as anything Claude Code reports does, and
+/// leaves the command line open.
 #[test]
 fn the_command_line_stays_open_while_the_session_goes_on() {
     for start in common::terminals() {
@@ -86,7 +86,7 @@ fn the_status_stays_open_while_the_session_goes_on() {
         terminal.wait_until("the status opens", &mut || {
             terminal.screen().contains("Model")
         });
-        // The status hides the conversation, so the command's end shows once it closes
+        // The status hides the conversation, so the command's end shows once the status closes
         std::thread::sleep(std::time::Duration::from_secs(2));
         assert!(
             terminal.screen().contains("Model"),

@@ -153,7 +153,7 @@ The state of the input box, like vi's mode, may even show only through the curso
 ## What the user writes
 
 Only the user's keys change what the user writes and how: the box, the command line, the pick of a question, and a vi command they started.
-What Claude Code reports goes on around them, never into them, however often it wakes claudio, since a change the user did not make lands under the keys they type next.
+What Claude Code reports shows above the box and on the label row and never changes what the user writes, however often it wakes claudio, since a change the user did not make lands under the keys they type next.
 The one change claudio makes there itself is to put back what a key of the user's took, like a message that Ctrl+Q popped, and it does so before it reads the next key.
 A pop of what Claude Code holds waits for Claude Code to drop it, and the keys typed meanwhile wait too, then act in order once it is back, where they would have acted had it come back at the key.
 Ctrl+C stops that wait, and what Claude Code then drops shows in the conversation, never in the box.

@@ -360,7 +360,7 @@ impl InputLine {
                 }
             }
         }
-        // The proof is spent: the next reading needs a key of its own
+        // Drop `ended` so that only the user's next key can begin the next reading
         drop(ended);
         self.show(writing)
     }

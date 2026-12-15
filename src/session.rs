@@ -715,8 +715,8 @@ pub struct Ending<'a> {
     session: Session,
     /// Claude Code's process, which Ctrl+C interrupts.
     claude: &'a Child,
-    /// The key that ended the session's input, which the ending's reading begins from, until
-    /// it runs.
+    /// The key that ended the session's input, which the ending's first reading begins from,
+    /// none once `run` began that reading.
     ended: Option<Ended>,
 }
 

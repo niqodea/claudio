@@ -189,6 +189,26 @@ impl Events {
         Ok(!self.typed.is_empty() || self.reader.poll(Some(timeout), |_| true)?)
     }
 
+    /// Reads what the terminal sends within `timeout`, if anything, past what waits already, and
+    /// holds it after what waits, for `read` to give in order. A Ctrl+C or a resize, which act
+    /// at once, comes back instead of waiting.
+    pub fn hold_new(
+        &mut self,
+        timeout: Duration,
+        acts_now: impl Fn(&Event) -> bool,
+    ) -> io::Result<Option<Event>> {
+        if !self.reader.poll(Some(timeout), |_| true)? {
+            return Ok(None);
+        }
+        let event = self.reader.read(|_| true)?;
+        log::record(&Record::Terminal(&Ok(event.clone())));
+        if acts_now(&event) {
+            return Ok(Some(event));
+        }
+        self.typed.push_back(event);
+        Ok(None)
+    }
+
     /// The next event, which `poll` said is there.
     pub fn read(&mut self) -> io::Result<Event> {
         let event = match self.typed.pop_front() {

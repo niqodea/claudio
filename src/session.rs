@@ -19,6 +19,7 @@ use crate::questions::{Questions, Sent};
 use crate::queue::{Item, Kind};
 use crate::shell;
 use crate::termination::Termination;
+use crate::typed::Ended;
 use crate::{Shared, Withdrawn, lock};
 
 /// How to make way for a message that waits behind calls that run in the foreground: move the
@@ -150,7 +151,10 @@ impl<'a> Conversation<'a> {
         let mut questions = Questions::default();
         // Whether the question view shows
         let mut is_open = false;
-        self.begin_reading(&questions, is_open, &draft)?;
+        (self.session.input).show_first(&Writing { waiting: 0 })?;
+        // The key that ended the last reading, which the next begins from once the key's
+        // effect is done
+        let mut ended = None;
         // One loop acts on what Claude Code reports, then on the user's next key, so neither
         // waits for the other, and a reading ends only on a key of the user's
         loop {
@@ -159,38 +163,47 @@ impl<'a> Conversation<'a> {
                     return Ok(None);
                 }
             }
+            // A pop is done once Claude Code answers it
+            if self.session.input.wait_for_pop()? {
+                continue;
+            }
+            if let Some(ended) = ended.take() {
+                self.begin_reading(ended, &questions, is_open, &draft)?;
+            }
             if is_open {
                 let answering = Answering {
                     view: Box::new(questions.view()),
                 };
-                let Some(outcome) = self.session.input.step_question(&answering)? else {
+                let Some((outcome, by)) = self.session.input.step_question(&answering)? else {
                     continue;
                 };
                 match self.act_on_question(outcome, &mut questions)? {
                     Some(still_open) => is_open = still_open,
-                    None => return self.end_input(&mut questions),
+                    None => return self.end_input(by, &mut questions),
                 }
+                ended = Some(by);
             } else {
                 let writing = Writing {
                     waiting: questions.count(),
                 };
                 let outcome = (self.session.input).step_message(&writing, questions.asking())?;
-                let Some(outcome) = outcome else {
+                let Some((outcome, by)) = outcome else {
                     continue;
                 };
                 match self.act_on_message(outcome, &mut questions)? {
                     Some(next) => (draft, is_open) = next,
-                    None => return self.end_input(&mut questions),
+                    None => return self.end_input(by, &mut questions),
                 }
+                ended = Some(by);
             }
-            self.begin_reading(&questions, is_open, &draft)?;
         }
     }
 
-    /// Begins the reading that comes after a key of the user's ended the last: the question
-    /// view, from the draft of the question it shows, or the message, from `draft`.
+    /// Begins the reading that comes after the key that `ended` proves ended the last: the
+    /// question view, from the draft of the question it shows, or the message, from `draft`.
     fn begin_reading(
         &mut self,
+        ended: Ended,
         questions: &Questions,
         is_open: bool,
         draft: &str,
@@ -199,12 +212,12 @@ impl<'a> Conversation<'a> {
             let answering = Answering {
                 view: Box::new(questions.view()),
             };
-            (self.session.input).begin_question(&answering, questions.draft())
+            (self.session.input).begin_question(ended, &answering, questions.draft())
         } else {
             let writing = Writing {
                 waiting: questions.count(),
             };
-            (self.session.input).begin_message(&writing, questions.asking(), draft)
+            (self.session.input).begin_message(ended, &writing, questions.asking(), draft)
         }
     }
 
@@ -571,7 +584,11 @@ impl<'a> Conversation<'a> {
 
     /// Refuses what Claude asks, and closes Claude Code's input, as the end of input does a
     /// program's in the terminal, since the user has nothing more to say.
-    fn end_input(mut self, questions: &mut Questions) -> Result<Option<Ending<'a>>, String> {
+    fn end_input(
+        mut self,
+        ended: Ended,
+        questions: &mut Questions,
+    ) -> Result<Option<Ending<'a>>, String> {
         self.refuse_questions(questions)?;
         if let Some((_, running)) = &self.running {
             running.stop();
@@ -586,7 +603,11 @@ impl<'a> Conversation<'a> {
             ..
         } = self;
         to_claude.close();
-        Ok(Some(Ending { session, claude }))
+        Ok(Some(Ending {
+            session,
+            claude,
+            ended: Some(ended),
+        }))
     }
 
     /// Tells Claude Code the answer to what it asked, and shows an allowed call.
@@ -694,6 +715,9 @@ pub struct Ending<'a> {
     session: Session,
     /// Claude Code's process, which Ctrl+C interrupts.
     claude: &'a Child,
+    /// The key that ended the session's input, which the ending's reading begins from, until
+    /// it runs.
+    ended: Option<Ended>,
 }
 
 impl Ending<'_> {
@@ -704,7 +728,7 @@ impl Ending<'_> {
     /// Undocumented: [`crate::contract::a_background_task_outlasts_the_input`], for the exit,
     /// and [`crate::contract::a_permission_after_the_input_closes_fails`], for what it asks
     pub fn run(mut self) -> Result<(), String> {
-        self.session.input.begin_ending()?;
+        let mut ended = self.ended.take();
         loop {
             while let Some(input) = self.session.next_input() {
                 match input {
@@ -723,7 +747,10 @@ impl Ending<'_> {
                     | Input::ShellEnded { .. } => {}
                 }
             }
-            let Some(outcome) = self.session.input.step_ending()? else {
+            if let Some(ended) = ended.take() {
+                self.session.input.begin_ending(ended)?;
+            }
+            let Some((outcome, by)) = self.session.input.step_ending()? else {
                 continue;
             };
             match outcome {
@@ -734,7 +761,7 @@ impl Ending<'_> {
                 // other key
                 Outcome::Questions(_) | Outcome::Go(..) => {}
             }
-            self.session.input.begin_ending()?;
+            ended = Some(by);
         }
     }
 

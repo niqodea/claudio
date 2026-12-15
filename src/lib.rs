@@ -37,6 +37,7 @@ mod table;
 mod terminal;
 mod termination;
 mod text;
+mod typed;
 mod vi;
 mod word_class;
 mod wording;

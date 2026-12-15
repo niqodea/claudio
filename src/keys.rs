@@ -894,16 +894,14 @@ impl Gate {
         self.armed = None;
     }
 
-    /// Ends the wait of a key whose loss went away in `phase`, with `stakes`, so the label row
-    /// never asks for a press that loses nothing. A loss that changed instead waits for the
-    /// press, which names it.
-    pub fn drop_lost(&mut self, phase: &Phase, stakes: Stakes) {
+    /// Whether the loss of the key that waits for its second press went away in `phase`, with
+    /// `stakes`, so the label row hides the wait. The key's next press then acts at once, as it
+    /// loses nothing. A loss that changed instead waits for the press, which names it.
+    pub fn is_loss_gone(&self, phase: &Phase, stakes: Stakes) -> bool {
         let Some(action) = self.armed.as_ref().and_then(|armed| armed.action) else {
-            return;
+            return false;
         };
-        if phase.loss(action, stakes).is_none() {
-            self.armed = None;
-        }
+        phase.loss(action, stakes).is_none()
     }
 
     /// The key that waits and what its second press loses, like `Ctrl+L again clears the
@@ -1461,6 +1459,24 @@ mod tests {
         );
         assert!(press_clear(&mut gate, WARM));
         assert_eq!(gate.hint(), None);
+    }
+
+    #[test]
+    fn a_loss_that_went_away_shows_as_gone_and_one_that_stays_does_not() {
+        let kill = Action::Session(SessionKey::Kill);
+        let tasks = [String::from("t1")];
+        let running = Stakes {
+            background: &tasks,
+            ..WARM
+        };
+        let phase = Phase::Writing(Writing { waiting: 0 });
+        let mut gate = Gate::default();
+        let effect = (Writing { waiting: 0 }).effect(kill, running);
+        let effect = effect.expect("a task to stop");
+        assert!(gate.pass(&control('k'), Some(kill), effect).is_none());
+        assert!(!gate.is_loss_gone(&phase, running));
+        // The task ended, so the second press loses nothing
+        assert!(gate.is_loss_gone(&phase, WARM));
     }
 
     #[test]

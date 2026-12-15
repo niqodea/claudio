@@ -157,7 +157,13 @@ What Claude Code reports goes on around them, never into them, however often it 
 The one change claudio makes there itself is to put back what a key of the user's took, like a message that Ctrl+Q popped, and it does so before it reads the next key.
 A pop of what Claude Code holds waits for Claude Code to drop it, and the keys typed meanwhile wait too, then act in order once it is back, where they would have acted had it come back at the key.
 Ctrl+C stops that wait, and what Claude Code then drops shows in the conversation, never in the box.
+The one thing of Claude Code's that shows in the box is its suggestion, past the text, whose change leaves the text, the cursor, the mode and a vi command as they were.
 
+The compiler holds this, in `src/typed.rs`: what the user writes can be read anywhere, but only code that acts on what the terminal sent holds the proof that lets it change it, and the code that acts on what Claude Code reports has none.
+A reading's resets, like closing the command line, take the proof that a key ended the reading before, so they run once per key and never on a report.
+
+- Ref: <https://google.github.io/comprehensive-rust/idiomatic/leveraging-the-type-system/token-types.html>, a token with a private field that proves the code holding it may act
+- Ref: <https://w3.pppl.gov/info/readline/Redisplay.html>, readline, whose output from elsewhere goes above the line and redraws it, never into the line's buffer
 - Ref: <https://en.wikipedia.org/wiki/Focus_stealing>, where a program that takes the keyboard while the user types sends their keys somewhere they did not mean
 
 ## Notices

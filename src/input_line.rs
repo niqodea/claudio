@@ -11,7 +11,6 @@
 //! writing shows above the label row until it ends, and together they are the live rows, which
 //! each frame erases and draws again, after climbing back to the first of them as `climb` tells.
 
-use std::collections::VecDeque;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -53,6 +52,7 @@ use crate::style::{
 };
 use crate::terminal::{Events, QuietTerminal, Settings, run_in_terminal};
 use crate::text::{Line, Span, Text, expand_tabs};
+use crate::typed::{Arrived, ByKey, Ended, Keypress};
 use crate::vi::{Editor, Mode};
 use crate::wording::{
     EMPTY, GROUP, Hint, PART, claude_marks, command_text, parts, user_marks, with_hint,
@@ -148,17 +148,23 @@ impl<E> Outcome<(), E> {
     }
 }
 
+/// A step of a reading: none while it goes on, and the outcome of the key that ended it, with
+/// the proof that a key did, which the next reading begins from.
+pub type Step<D, E> = Option<(Outcome<D, E>, Ended)>;
+
 /// How a reading's keys act: on the input line, and on the session through the gate, with the
 /// effects the reading decides.
 trait Keys: Reading {
-    /// Acts on `key`, of `action`, in `line`, with an outcome for one that ends the reading.
+    /// Acts on `key`, of `action`, in `line`, as `by` proves the user pressed it, with an
+    /// outcome for one that ends the reading.
     fn key(
         &self,
         line: &mut InputLine,
+        by: &Keypress,
         key: KeyEvent,
         action: Action,
     ) -> Result<Option<Outcome<(), Self::Effect>>, String> {
-        line.pass_reading(self, key, action)
+        line.pass_reading(by, self, key, action)
     }
 }
 
@@ -172,13 +178,14 @@ impl Keys for Answering {
     fn key(
         &self,
         line: &mut InputLine,
+        by: &Keypress,
         key: KeyEvent,
         action: Action,
     ) -> Result<Option<Outcome<(), OnQuestion>>, String> {
-        let before = line.pick.clone();
-        match line.press_pick(&self.view, &key, action) {
-            Some(effect) => Ok(line.pass_pick(&self.view, &key, effect, before)),
-            None => line.pass_reading(self, key, action),
+        let before = (*line.pick).clone();
+        match line.press_pick(by, &self.view, &key, action) {
+            Some(effect) => Ok(line.pass_pick(by, &self.view, &key, effect, before)),
+            None => line.pass_reading(by, self, key, action),
         }
     }
 }
@@ -195,22 +202,19 @@ pub struct InputLine {
     original_settings: Settings,
     /// What the terminal sends.
     events: Events,
-    /// What the terminal sent while Ctrl+Q waited for Claude Code, in order, which acts once
-    /// the popped item is back, as the keys a shell reads after a command that ran.
-    typed_ahead: VecDeque<Event>,
     /// The rows the user chose for the input box, which a short screen gives fewer.
     input_rows: NonZeroU16,
     /// Whether the line Claude still writes shows among the live rows, or waits until it ends.
     stream: Stream,
-    editor: Editor,
+    editor: ByKey<Editor>,
     /// The field of the command of Claude Code's that the user writes after `:`, without its
     /// `/`, while the message waits in the box, none while the command line is closed. It is a
     /// field in insert mode, as the box can be, with no normal mode to leave to, so Esc closes it.
-    command_line: Option<Editor>,
+    command_line: ByKey<Option<Editor>>,
     /// The completion Tab goes through on the command line, none once another key changes it.
-    completion: Option<Completion>,
+    completion: ByKey<Option<Completion>>,
     /// What the user picks on the question the question view shows.
-    pick: Pick,
+    pick: ByKey<Pick>,
     /// Whether the last key's answer answered nothing, so the question view held it back, which
     /// the label row says.
     is_empty_warned: bool,
@@ -219,7 +223,10 @@ pub struct InputLine {
     asking: Option<Asking>,
     /// The confirmation every key passes, which holds the key pressed once that waits for its
     /// second press in a row, which the label row says.
-    gate: Gate,
+    gate: ByKey<Gate>,
+    /// Whether what the key that waits for its second press loses went away, which hides the
+    /// wait from the label row. Claude Code's reports change this, and never the gate itself.
+    armed_loss: ArmedLoss,
     layout: Layout,
     /// The first row of the text the box shows.
     scroll: u16,
@@ -238,7 +245,9 @@ pub struct InputLine {
     /// conversation's new lines wait for the main screen to come back.
     in_view: bool,
     /// The screen of the input line's own that shows until the user's next key, if one does.
-    screen: Option<Screen>,
+    screen: ByKey<Option<Screen>>,
+    /// How the open screen was last drawn and asked for, which its steps change.
+    screen_drawn: ScreenDrawn,
     is_closed: bool,
 }
 
@@ -292,16 +301,16 @@ impl InputLine {
             full_view,
             original_settings: terminal.original(),
             events: terminal.events(),
-            typed_ahead: VecDeque::new(),
             input_rows: config.input_rows,
             stream: config.stream,
-            editor: Editor::new(""),
-            command_line: None,
-            completion: None,
-            pick: Draft::new().pick,
+            editor: ByKey::new(Editor::new("")),
+            command_line: ByKey::new(None),
+            completion: ByKey::new(None),
+            pick: ByKey::new(Draft::new().pick),
             is_empty_warned: false,
             asking: None,
-            gate: Gate::default(),
+            gate: ByKey::new(Gate::default()),
+            armed_loss: ArmedLoss::Stays,
             layout,
             scroll: 0,
             pending: Text::default(),
@@ -313,56 +322,98 @@ impl InputLine {
             },
             label: Line::default(),
             in_view: false,
-            screen: None,
+            screen: ByKey::new(None),
+            screen_drawn: ScreenDrawn::default(),
             is_closed: false,
         })
     }
 
+    /// Shows the first reading, writing a message for `writing`, which nothing began before.
+    pub fn show_first(&mut self, writing: &Writing) -> Result<(), String> {
+        self.show(writing)
+    }
+
     /// Begins writing a message, from `draft`, for `writing`, with `asking` what the label row
-    /// says of the questions that wait and how many more the question view holds.
+    /// says of the questions that wait and how many more the question view holds, after the
+    /// key that `ended` proves ended the last reading. What that key took back goes back where
+    /// the user wrote it: a message onto the lines above the box's text, and a command onto
+    /// the command line.
     pub fn begin_message(
         &mut self,
+        ended: Ended,
         writing: &Writing,
         asking: Option<(String, usize)>,
         draft: &str,
     ) -> Result<(), String> {
         self.asking = asking.map(|(text, more)| Asking { text, more });
-        self.begin_text(writing, draft)
+        self.begin_text(&ended, draft);
+        let withdrawn = std::mem::take(&mut lock(&self.shared).withdrawn);
+        for item in withdrawn {
+            match item.kind {
+                ItemKind::Message => self.editor.begin(&ended).put_above(&item.text),
+                ItemKind::Command => {
+                    *self.command_line.begin(&ended) = Some(Editor::new(&item.text));
+                }
+                ItemKind::Shell => {
+                    *self.command_line.begin(&ended) =
+                        Some(Editor::new(&format!("!{}", item.text)));
+                }
+            }
+        }
+        // The proof is spent: the next reading needs a key of its own
+        drop(ended);
+        self.show(writing)
     }
 
-    /// Begins the session's end, whose box stays empty, while Claude finishes its work.
-    pub fn begin_ending(&mut self) -> Result<(), String> {
-        self.begin_text(&Ending, "")
+    /// Begins the session's end, whose box stays empty, while Claude finishes its work, after
+    /// the key that `ended` proves ended the last reading.
+    pub fn begin_ending(&mut self, ended: Ended) -> Result<(), String> {
+        self.begin_text(&ended, "");
+        drop(ended);
+        self.show(&Ending)
     }
 
-    /// Begins `reading` the box, from `draft`.
-    fn begin_text<R: Keys>(&mut self, reading: &R, draft: &str) -> Result<(), String> {
+    /// Begins the box from `draft`, after the key that `ended` proves ended the last reading.
+    fn begin_text(&mut self, ended: &Ended, draft: &str) {
         // The box held an answer in the question view, whose mode and cursor are the answer's,
         // and else keeps the message as the user left it
         if self.in_view || self.text() != draft {
-            self.editor.replace(draft);
+            self.editor.begin(ended).replace(draft);
         }
-        self.begin(reading)
+        self.reset(ended);
     }
 
-    /// Begins answering the question that `answering` shows, from `draft`.
-    pub fn begin_question(&mut self, answering: &Answering, draft: Draft) -> Result<(), String> {
-        self.editor.replace(&draft.text);
+    /// Begins answering the question that `answering` shows, from `draft`, after the key that
+    /// `ended` proves ended the last reading.
+    pub fn begin_question(
+        &mut self,
+        ended: Ended,
+        answering: &Answering,
+        draft: Draft,
+    ) -> Result<(), String> {
+        self.editor.begin(&ended).replace(&draft.text);
         // The box waits in normal mode while the cursor is on the list
         if draft.pick.cursor != Cursor::Writing {
-            self.editor.press(&escape());
+            self.editor.begin(&ended).press(&escape());
         }
-        self.pick = draft.pick;
-        self.begin(answering)
+        *self.pick.begin(&ended) = draft.pick;
+        self.reset(&ended);
+        drop(ended);
+        self.show(answering)
     }
 
-    /// Begins `reading`, once a key of the user's ended the reading before, and shows it. What
-    /// the user began in that reading has nothing left to act on: a vi command, the command line
-    /// and a key that waits for its second press.
-    fn begin<R: Keys>(&mut self, reading: &R) -> Result<(), String> {
-        self.editor.cancel();
-        self.command_line = None;
-        self.gate.reset();
+    /// Resets what the user began in the reading that the key `ended` proves ended, which has
+    /// nothing left to act on: a vi command, the command line and a key that waits for its
+    /// second press.
+    fn reset(&mut self, ended: &Ended) {
+        self.editor.begin(ended).cancel();
+        *self.command_line.begin(ended) = None;
+        self.gate.begin(ended).reset();
+        self.armed_loss = ArmedLoss::Stays;
+    }
+
+    /// Shows `reading`.
+    fn show<R: Keys>(&mut self, reading: &R) -> Result<(), String> {
         let answers = self.note_phase(reading);
         if answers != self.in_view {
             self.switch_screen()?;
@@ -372,45 +423,46 @@ impl InputLine {
     }
 
     /// Takes the next step of writing a message for `writing`, with `asking` as for
-    /// `begin_message`, with an outcome once a key of the user's ends it.
+    /// `begin_message`, with an outcome once a key of the user's ends it, and the proof that it
+    /// did, which the next reading begins from.
     pub fn step_message(
         &mut self,
         writing: &Writing,
         asking: Option<(String, usize)>,
-    ) -> Result<Option<Outcome<String, OnMessage>>, String> {
+    ) -> Result<Step<String, OnMessage>, String> {
         self.asking = asking.map(|(text, more)| Asking { text, more });
         let outcome = self.step(writing)?;
-        Ok(outcome.map(|outcome| outcome.with(self.text())))
+        Ok(outcome.map(|(outcome, ended)| (outcome.with(self.text()), ended)))
     }
 
     /// Takes the next step of the session's end, with an outcome once a key of the user's ends
-    /// it.
-    pub fn step_ending(&mut self) -> Result<Option<Outcome<String, OnEnding>>, String> {
+    /// it, and the proof that it did.
+    pub fn step_ending(&mut self) -> Result<Step<String, OnEnding>, String> {
         let outcome = self.step(&Ending)?;
-        Ok(outcome.map(|outcome| outcome.with(self.text())))
+        Ok(outcome.map(|(outcome, ended)| (outcome.with(self.text()), ended)))
     }
 
     /// Takes the next step of answering the question that `answering` shows, with an outcome
-    /// once a key of the user's ends it.
+    /// once a key of the user's ends it, and the proof that it did.
     pub fn step_question(
         &mut self,
         answering: &Answering,
-    ) -> Result<Option<Outcome<Draft, OnQuestion>>, String> {
+    ) -> Result<Step<Draft, OnQuestion>, String> {
         let outcome = self.step(answering)?;
-        Ok(outcome.map(|outcome| {
-            outcome.with(Draft {
-                pick: self.pick.clone(),
+        Ok(outcome.map(|(outcome, ended)| {
+            let draft = Draft {
+                pick: (*self.pick).clone(),
                 text: self.text(),
-            })
+            };
+            (outcome.with(draft), ended)
         }))
     }
 
     /// Shows what changed since the last step of `reading`, and acts on what the terminal sent
-    /// within a `TICK`, if anything, with an outcome once a key ends the reading. The main thread
-    /// acts on what Claude Code reports between steps, which never ends a reading, so only the
-    /// user's keys change what the user writes, as docs/design.md tells in "What the user
-    /// writes".
-    fn step<R: Keys>(&mut self, reading: &R) -> Result<Option<Outcome<(), R::Effect>>, String> {
+    /// within a `TICK`, if anything, with an outcome once a key ends the reading. What Claude
+    /// Code reports shows here around what the user writes, which only the user's input
+    /// changes, as the `typed` module makes sure.
+    fn step<R: Keys>(&mut self, reading: &R) -> Result<Step<(), R::Effect>, String> {
         if self.screen.is_some() {
             return self.step_screen().map(|()| None);
         }
@@ -418,65 +470,64 @@ impl InputLine {
         // questions wait
         self.note_phase(reading);
         self.print_output()?;
-        self.drop_lost_confirmation();
-        // Checked before what came back is taken, since Claude Code's answer to a pop puts the
-        // item back and ends the wait at once
-        let is_taking_back = lock(&self.shared).is_taking_back();
-        let took_withdrawn = self.take_withdrawn();
-        if self.update_suggestion() || took_withdrawn || self.make_label() != self.label {
+        self.note_armed_loss();
+        if self.update_suggestion() || self.make_label() != self.label {
             self.draw()?;
         }
-        if is_taking_back {
-            return self.wait_for_pop().map(|()| None);
+        if !self.poll_event()? {
+            return Ok(None);
         }
-        let event = match self.typed_ahead.pop_front() {
-            Some(event) => event,
-            None if self.poll_event()? => self.read_event()?,
-            None => return Ok(None),
-        };
-        match event {
-            Event::Key(key) if key.kind == KeyEventKind::Press => {
-                let action = self.begin_key(&key);
-                if let Some(outcome) = reading.key(self, key, action)? {
-                    return Ok(Some(outcome));
+        let arrived =
+            Arrived::read(&mut self.events).map_err(|error| cannot_read_terminal(&error))?;
+        arrived.act(|event, by| {
+            match event {
+                Event::Key(key) if key.kind == KeyEventKind::Press => {
+                    let action = self.begin_key(by, &key);
+                    if let Some(outcome) = reading.key(self, by, key, action)? {
+                        return Ok(Some((outcome, Ended::by(by))));
+                    }
                 }
+                Event::Paste(text) if lock(&self.shared).phase.takes_text() => {
+                    self.paste(by, &text);
+                }
+                Event::WindowResized(size) => self.resize(size.cols, size.rows),
+                _ => return Ok(None),
             }
-            Event::Paste(text) if lock(&self.shared).phase.takes_text() => self.paste(&text),
-            Event::WindowResized(size) => self.resize(size.cols, size.rows),
-            _ => return Ok(None),
-        }
-        // A key can open a screen of the input line's own, which the box waits under
-        if self.screen.is_none() {
-            self.draw()?;
-        }
-        Ok(None)
+            // A key can open a screen of the input line's own, which the box waits under
+            if self.screen.is_none() {
+                self.draw()?;
+            }
+            Ok(None)
+        })
     }
 
-    /// Keeps what the terminal sent within a `TICK` for once Claude Code answers the pop the
-    /// input line waits for, so the keys typed after Ctrl+Q land where they would had the
-    /// popped item come back at the key. Ctrl+C stops the wait, and a resize acts at once.
-    fn wait_for_pop(&mut self) -> Result<(), String> {
-        if !self.poll_event()? {
-            return Ok(());
+    /// Takes a step of the wait for Claude Code's answer to a pop, while there is one, and
+    /// tells whether there is. What the terminal sends meanwhile waits in order, to act once
+    /// the popped item is back, where it would have acted had the item come back at the key,
+    /// as a shell reads the keys typed while a command ran once it ends. Ctrl+C stops the
+    /// wait, and a resize acts at once.
+    pub fn wait_for_pop(&mut self) -> Result<bool, String> {
+        if !lock(&self.shared).is_taking_back() {
+            return Ok(false);
+        }
+        self.print_output()?;
+        if self.make_label() != self.label {
+            self.draw()?;
         }
         let stop = SessionKey::Stop.key();
-        match self.read_event()? {
-            Event::Key(key)
-                if key.kind == KeyEventKind::Press
-                    && (key.code, key.modifiers) == (stop.code, stop.modifiers) =>
-            {
-                lock(&self.shared).stop_taking_back();
-                self.draw()
-            }
-            Event::WindowResized(size) => {
-                self.resize(size.cols, size.rows);
-                Ok(())
-            }
-            event => {
-                self.typed_ahead.push_back(event);
-                Ok(())
-            }
+        let is_stop = |event: &Event| {
+            matches!(event, Event::Key(key) if key.kind == KeyEventKind::Press
+                && (key.code, key.modifiers) == (stop.code, stop.modifiers))
+        };
+        let acts_now = |event: &Event| is_stop(event) || matches!(event, Event::WindowResized(_));
+        match (self.events.hold_new(TICK, acts_now))
+            .map_err(|error| cannot_read_terminal(&error))?
+        {
+            Some(Event::WindowResized(size)) => self.resize(size.cols, size.rows),
+            Some(_) => lock(&self.shared).stop_taking_back(),
+            None => {}
         }
+        Ok(true)
     }
 
     /// Tells the session the phase of `reading`, which the label row and the keys' effects
@@ -487,44 +538,6 @@ impl InputLine {
         log::record(&Record::Phase(&phase));
         lock(&self.shared).phase = phase;
         answers
-    }
-
-    /// Puts back what a key took back while the box holds a message, and tells whether it put
-    /// any: a message into the box, and a command onto the command line, where the user wrote
-    /// each. The keys typed after the pop wait until it is back, as `wait_for_pop` keeps them.
-    /// A command waits while the command line holds another, which the user sends or closes
-    /// first.
-    fn take_withdrawn(&mut self) -> bool {
-        let withdrawn = {
-            let mut shared = lock(&self.shared);
-            if !matches!(shared.phase, Phase::Writing(_)) {
-                return false;
-            }
-            std::mem::take(&mut shared.withdrawn)
-        };
-        let mut put = false;
-        let mut waiting = Vec::new();
-        for item in withdrawn {
-            match item.kind {
-                ItemKind::Message => {
-                    put_back(&mut self.editor, std::slice::from_ref(&item));
-                    put = true;
-                }
-                ItemKind::Command | ItemKind::Shell if self.command_line.is_some() => {
-                    waiting.push(item);
-                }
-                ItemKind::Command => {
-                    self.command_line = Some(Editor::new(&item.text));
-                    put = true;
-                }
-                ItemKind::Shell => {
-                    self.command_line = Some(Editor::new(&format!("!{}", item.text)));
-                    put = true;
-                }
-            }
-        }
-        lock(&self.shared).withdrawn.splice(0..0, waiting);
-        put
     }
 
     /// Gives the box what Claude Code suggests the user sends next, which shows only while the
@@ -545,11 +558,6 @@ impl InputLine {
     /// Whether the terminal sent something within a `TICK`.
     fn poll_event(&self) -> Result<bool, String> {
         (self.events.poll(TICK)).map_err(|error| cannot_read_terminal(&error))
-    }
-
-    /// What the terminal sent next, which `poll_event` said is there.
-    fn read_event(&mut self) -> Result<Event, String> {
-        (self.events.read()).map_err(|error| cannot_read_terminal(&error))
     }
 
     /// Takes the bottom of the terminal away, once the session ended, and prints the rest of the
@@ -607,7 +615,7 @@ impl InputLine {
     /// What `key` does, in the phase the label row shows. Any key ends the note that Claude read
     /// a message before Claude Code could take it back. Any key other than an edit cancels the
     /// half-typed vi command, and the warning of an empty answer.
-    fn begin_key(&mut self, key: &KeyEvent) -> Action {
+    fn begin_key(&mut self, by: &Keypress, key: &KeyEvent) -> Action {
         let phase = {
             let mut shared = lock(&self.shared);
             shared.is_withdrawal_late = false;
@@ -616,7 +624,11 @@ impl InputLine {
         self.is_empty_warned = false;
         let action = keys::action(&phase, key, self.input());
         if action != Action::Edit {
-            self.editor.cancel();
+            self.editor.change(by).cancel();
+        }
+        // A key whose loss went away waits no more, so its next press is a first one
+        if std::mem::replace(&mut self.armed_loss, ArmedLoss::Stays) == ArmedLoss::Gone {
+            self.gate.change(by).reset();
         }
         action
     }
@@ -624,6 +636,7 @@ impl InputLine {
     /// Passes `key`, of `action`, through the gate with the effect that `reading` decides for it.
     fn pass_reading<R: Reading>(
         &mut self,
+        by: &Keypress,
         reading: &R,
         key: KeyEvent,
         action: Action,
@@ -632,7 +645,7 @@ impl InputLine {
         let (background, queued) = (self.background(), lock(&self.shared).queued_ids());
         let shells = lock(&self.shared).background_shells.clone();
         let effect = reading.effect(action, self.stakes(&text, &background, &queued, &shells));
-        self.pass(key, action, effect)
+        self.pass(by, key, action, effect)
     }
 
     /// Passes `key`, of `action`, through the gate with its `effect` on the session, which goes
@@ -640,28 +653,29 @@ impl InputLine {
     /// ends the wait of the key before.
     fn pass<E: Effect>(
         &mut self,
+        by: &Keypress,
         key: KeyEvent,
         action: Action,
         effect: Option<E>,
     ) -> Result<Option<Outcome<(), E>>, String> {
         let Some(effect) = effect else {
-            self.gate.reset();
-            self.close_command_line(action);
-            return self.act_on_line(key, action);
+            self.gate.change(by).reset();
+            self.close_command_line(by, action);
+            return self.act_on_line(by, key, action);
         };
         // The label row names what the second press loses
-        let Some(confirmed) = self.gate.pass(&key, Some(action), effect) else {
+        let Some(confirmed) = self.gate.change(by).pass(&key, Some(action), effect) else {
             return Ok(None);
         };
-        self.close_command_line(action);
+        self.close_command_line(by, action);
         Ok(Some(Outcome::Act((), confirmed)))
     }
 
     /// Closes the command line for a session key, which acts on the session, and for the
     /// command it runs.
-    fn close_command_line(&mut self, action: Action) {
+    fn close_command_line(&mut self, by: &Keypress, action: Action) {
         if matches!(action, Action::Session(_) | Action::Run) {
-            self.command_line = None;
+            *self.command_line.change(by) = None;
         }
     }
 
@@ -669,30 +683,33 @@ impl InputLine {
     /// an outcome for one that ends the reading.
     fn act_on_line<E>(
         &mut self,
+        by: &Keypress,
         key: KeyEvent,
         action: Action,
     ) -> Result<Option<Outcome<(), E>>, String> {
         let phase = lock(&self.shared).phase.clone();
         if !matches!(action, Action::Complete { .. }) {
-            self.completion = None;
+            *self.completion.change(by) = None;
         }
         match action {
-            Action::CommandLine => self.command_line = Some(Editor::new("")),
-            Action::Complete { is_backward } => self.complete(is_backward),
+            Action::CommandLine => *self.command_line.change(by) = Some(Editor::new("")),
+            Action::Complete { is_backward } => self.complete(by, is_backward),
             Action::Session(SessionKey::Questions) => return Ok(Some(Outcome::Questions(()))),
-            Action::Session(SessionKey::ShowFullView) => self.show_full_view()?,
-            Action::Session(SessionKey::ShowStatus) => self.show_status()?,
+            Action::Session(SessionKey::ShowFullView) => self.show_full_view(by)?,
+            Action::Session(SessionKey::ShowStatus) => self.show_status(by)?,
             // The question view's text is the user's own answer, which the box holds only while
             // the cursor is on it
             Action::Session(SessionKey::Edit) => match &phase {
                 Phase::Answering(Answering { view })
                     if view.is_submitted || self.pick.cursor != Cursor::Writing => {}
-                _ => self.edit_in_editor()?,
+                _ => self.edit_in_editor(by)?,
             },
-            Action::Edit => match &mut self.command_line {
-                Some(_) if key.code == KeyCode::Escape => self.command_line = None,
+            Action::Edit if self.command_line.is_some() && key.code == KeyCode::Escape => {
+                *self.command_line.change(by) = None;
+            }
+            Action::Edit => match self.command_line.change(by) {
                 Some(line) => line.press(&key),
-                None => self.editor.press(&key),
+                None => self.editor.change(by).press(&key),
             },
             // A key with nothing to act on, like Ctrl+C with nothing to stop or Enter on an empty
             // box, does nothing
@@ -717,11 +734,11 @@ impl InputLine {
     /// with the one before for `is_backward`, in their order, and after the last, with what the
     /// user typed, as vim's command line does. A line with a space has its name whole already,
     /// and one no command starts stays as it is.
-    fn complete(&mut self, is_backward: bool) {
-        let Some(line) = &mut self.command_line else {
+    fn complete(&mut self, by: &Keypress, is_backward: bool) {
+        let Some(line) = self.command_line.change(by) else {
             return;
         };
-        let completion = (self.completion.take()).unwrap_or_else(|| Completion {
+        let completion = (self.completion.change(by).take()).unwrap_or_else(|| Completion {
             typed: line.text(),
             shown: None,
         });
@@ -737,7 +754,7 @@ impl InputLine {
         }
         let shown = next_match(completion.shown, matches.len(), is_backward);
         line.replace(shown.map_or(completion.typed.as_str(), |index| matches[index]));
-        self.completion = Some(Completion {
+        *self.completion.change(by) = Some(Completion {
             shown,
             ..completion
         });
@@ -789,15 +806,24 @@ impl InputLine {
         tasks.iter().map(|task| task.id.clone()).collect()
     }
 
-    /// Ends the wait of a key whose loss went away, so the label row never asks for a press
-    /// that loses nothing.
-    fn drop_lost_confirmation(&mut self) {
+    /// The key that waits for its second press, while what it loses is still there.
+    fn armed_hint(&self) -> Option<Hint<'_>> {
+        (self.gate.hint()).filter(|_| self.armed_loss == ArmedLoss::Stays)
+    }
+
+    /// Notes whether the loss of the key that waits for its second press went away, so the
+    /// label row never asks for a press that loses nothing. The gate stays as the user left
+    /// it until the user's next key, which ends the wait, as a key whose loss changed must
+    /// name the new loss before it goes ahead.
+    fn note_armed_loss(&mut self) {
         let phase = lock(&self.shared).phase.clone();
         let text = self.sent_text();
         let (background, queued) = (self.background(), lock(&self.shared).queued_ids());
         let shells = lock(&self.shared).background_shells.clone();
         let stakes = self.stakes(&text, &background, &queued, &shells);
-        self.gate.drop_lost(&phase, stakes);
+        if self.gate.is_loss_gone(&phase, stakes) {
+            self.armed_loss = ArmedLoss::Gone;
+        }
     }
 
     /// Presses `key` of `action` on the pick of the question that `view` shows, for Enter, an
@@ -805,6 +831,7 @@ impl InputLine {
     /// pick does not take.
     fn press_pick(
         &mut self,
+        by: &Keypress,
         view: &View,
         key: &KeyEvent,
         action: Action,
@@ -819,9 +846,9 @@ impl InputLine {
                 }
                 Action::Send => Some(picker::Effect::Submit),
                 Action::Edit => {
-                    let before = self.pick.clone();
-                    let effect = (self.pick).press(key, &view.choices, view.form, self.input());
-                    self.pick = before;
+                    // The pick of an inert request stays: only its moves act
+                    let mut pick = (*self.pick).clone();
+                    let effect = pick.press(key, &view.choices, view.form, self.input());
                     Some(match effect {
                         picker::Effect::Go(_) | picker::Effect::Back => effect,
                         _ => picker::Effect::Stay,
@@ -833,13 +860,14 @@ impl InputLine {
         match action {
             Action::Send | Action::Edit if view.is_submitted => Some(Pick::press_submitted(key)),
             Action::Send | Action::Edit => {
-                Some((self.pick).press(key, &view.choices, view.form, self.input()))
+                let input = self.input();
+                Some((self.pick.change(by)).press(key, &view.choices, view.form, input))
             }
             Action::Session(SessionKey::Down) if !view.is_submitted => {
-                Some(self.pick.move_down(choices, view.form))
+                Some(self.pick.change(by).move_down(choices, view.form))
             }
             Action::Session(SessionKey::Up) if !view.is_submitted => {
-                Some(self.pick.move_up(choices))
+                Some(self.pick.change(by).move_up(choices))
             }
             _ => None,
         }
@@ -849,32 +877,33 @@ impl InputLine {
     /// the gate, and every other effect ends the wait of the key before.
     fn pass_pick(
         &mut self,
+        by: &Keypress,
         view: &View,
         key: &KeyEvent,
         effect: picker::Effect,
         before: Pick,
     ) -> Option<Outcome<(), OnQuestion>> {
         let outcome = match effect {
-            picker::Effect::Submit => return self.pass_submit(view, key, before),
+            picker::Effect::Submit => return self.pass_submit(by, view, key, before),
             picker::Effect::Stay => None,
             picker::Effect::Type => {
-                self.editor.press(key);
+                self.editor.change(by).press(key);
                 None
             }
             picker::Effect::StartWriting => {
-                self.enter_box();
+                self.enter_box(by);
                 None
             }
             picker::Effect::StopWriting => {
                 if self.editor.mode() != Mode::Normal {
-                    self.editor.press(&escape());
+                    self.editor.change(by).press(&escape());
                 }
                 None
             }
             picker::Effect::Back => Some(Outcome::Questions(())),
             picker::Effect::Go(to) => Some(Outcome::Go((), to)),
         };
-        self.gate.reset();
+        self.gate.change(by).reset();
         outcome
     }
 
@@ -882,6 +911,7 @@ impl InputLine {
     /// gate holds back, leaves the pick as it was `before`.
     fn pass_submit(
         &mut self,
+        by: &Keypress,
         view: &View,
         key: &KeyEvent,
         before: Pick,
@@ -900,8 +930,8 @@ impl InputLine {
             let text = self.text();
             let chosen = self.pick.chosen(view.form, &text);
             if chosen.is_empty() {
-                self.gate.reset();
-                self.pick = before;
+                self.gate.change(by).reset();
+                *self.pick.change(by) = before;
                 self.is_empty_warned = true;
                 return None;
             }
@@ -915,25 +945,26 @@ impl InputLine {
                 leaves_out_own: self.pick.leaves_out(view.form, &text),
             }
         };
-        let confirmed = self.gate.pass(key, None, submit);
+        let confirmed = self.gate.change(by).pass(key, None, submit);
         if confirmed.is_none() {
-            self.pick = before;
+            *self.pick.change(by) = before;
         }
         confirmed.map(|confirmed| Outcome::Act((), confirmed))
     }
 
     /// Puts the box in insert mode, at the end of its text, as vi's `A` on the last line.
-    fn enter_box(&mut self) {
-        self.editor.replace(&self.text());
+    fn enter_box(&mut self, by: &Keypress) {
+        let text = self.text();
+        self.editor.change(by).replace(&text);
     }
 
     /// Pastes `text` into the box, which the question view takes the cursor into first, on a
     /// question open to answers.
-    fn paste(&mut self, text: &str) {
-        self.gate.reset();
-        self.completion = None;
+    fn paste(&mut self, by: &Keypress, text: &str) {
+        self.gate.change(by).reset();
+        *self.completion.change(by) = None;
         // The command line holds one line
-        if let Some(line) = &mut self.command_line {
+        if let Some(line) = self.command_line.change(by) {
             line.paste(&text.replace(|c: char| c.is_control(), " "));
             return;
         }
@@ -947,27 +978,27 @@ impl InputLine {
             return;
         }
         if view.is_some() && self.pick.cursor != Cursor::Writing {
-            self.pick.start_writing();
-            self.enter_box();
+            self.pick.change(by).start_writing();
+            self.enter_box(by);
         }
-        self.editor.paste(text);
+        self.editor.change(by).paste(text);
     }
 
     /// Opens the text in the user's editor, and takes back what it saved, to add to or send.
-    fn edit_in_editor(&mut self) -> Result<(), String> {
+    fn edit_in_editor(&mut self, by: &Keypress) -> Result<(), String> {
         let path = env::temp_dir().join(format!("claudio-{}.md", process::id()));
         fs::write(&path, self.text())
             .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
-        let status = match self
-            .run_program(process::Command::new(&self.editor_command).arg(&path))?
-        {
-            Ok(status) => status,
-            // The draft stays on the line, and the session goes on
-            Err(error) => {
-                let _ = fs::remove_file(&path);
-                return self.show_error(&format!("cannot run {}: {error}", self.editor_command));
-            }
-        };
+        let status =
+            match self.run_program(process::Command::new(&self.editor_command).arg(&path))? {
+                Ok(status) => status,
+                // The draft stays on the line, and the session goes on
+                Err(error) => {
+                    let _ = fs::remove_file(&path);
+                    let error = format!("cannot run {}: {error}", self.editor_command);
+                    return self.show_error(by, &error);
+                }
+            };
         let text = fs::read_to_string(&path)
             .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
         // The file goes with the draft, which the input line now holds
@@ -975,7 +1006,7 @@ impl InputLine {
         if status.success() {
             // Editors end a file with a line break, which the message does not have
             let text = text.strip_suffix('\n').unwrap_or(&text);
-            self.editor.replace(text);
+            self.editor.change(by).replace(text);
         }
         Ok(())
     }
@@ -988,10 +1019,11 @@ impl InputLine {
     /// The status shows the session as it stands while it is open. Claude Code lists its MCP
     /// servers only once it loaded them, a second or so after it starts, and tells nothing as
     /// they connect, so the open status asks for them again.
-    fn show_status(&mut self) -> Result<(), String> {
+    fn show_status(&mut self, by: &Keypress) -> Result<(), String> {
         let shared = Arc::clone(&self.shared);
         let to_claude = self.to_claude.clone();
         self.show_screen(
+            by,
             Box::new(move |columns, rows| {
                 let lines = {
                     let shared = lock(&shared);
@@ -1015,9 +1047,10 @@ impl InputLine {
     /// concerns the input line rather than the conversation. The error stays whole, wrapped onto
     /// as many rows as it takes. An error takes fewer rows than the screen has, as one of a
     /// program's or a file's does, and a longer one shows from where the screen's top cuts it.
-    fn show_error(&mut self, error: &str) -> Result<(), String> {
+    fn show_error(&mut self, by: &Keypress, error: &str) -> Result<(), String> {
         let error = error.to_string();
         self.show_screen(
+            by,
             Box::new(move |columns, _| {
                 let wrapped = wrap::wrap(&error, "", 0, None, columns.get());
                 (wrapped.rows.iter())
@@ -1033,7 +1066,12 @@ impl InputLine {
     /// user's next key closes it. It is drawn again whenever its rows change, with what
     /// `refresh` asks Claude Code for, or with the screen's size. The conversation stays as it
     /// was on the main screen, which comes back once it closes.
-    fn show_screen(&mut self, rows: ScreenRows, refresh: Refresh) -> Result<(), String> {
+    fn show_screen(
+        &mut self,
+        by: &Keypress,
+        rows: ScreenRows,
+        refresh: Refresh,
+    ) -> Result<(), String> {
         // The question view is on the alternate screen already, and draws itself again after
         let mut out = Vec::new();
         if !self.in_view {
@@ -1041,24 +1079,21 @@ impl InputLine {
         }
         put!(out, HIDE_CURSOR);
         write_out(&out)?;
-        self.screen = Some(Screen {
-            rows,
-            refresh,
-            asked_at: None,
-            drawn: Vec::new(),
-        });
+        *self.screen.change(by) = Some(Screen { rows, refresh });
+        self.screen_drawn = ScreenDrawn::default();
         Ok(())
     }
 
     /// Takes the next step of the open screen: asks with its `refresh` as it opens and every
     /// `ASK_EVERY`, draws it when it changed, and closes it on the user's next key.
     fn step_screen(&mut self) -> Result<(), String> {
-        let Some(screen) = &mut self.screen else {
+        let Some(screen) = &*self.screen else {
             return Ok(());
         };
-        if screen.asked_at.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
+        let drawn = &mut self.screen_drawn;
+        if drawn.asked_at.is_none_or(|at| at.elapsed() >= ASK_EVERY) {
             (screen.refresh)()?;
-            screen.asked_at = Some(Instant::now());
+            drawn.asked_at = Some(Instant::now());
         }
         let (width, height) = (self.layout.width, self.layout.height);
         let columns = NonZeroUsize::new(usize::from(width)).unwrap_or(NonZeroUsize::MIN);
@@ -1069,26 +1104,28 @@ impl InputLine {
         let mut frame = Vec::new();
         put!(frame, CLEAR_SCREEN, move_to(0, top));
         frame.extend(shown.join("\r\n").as_bytes());
-        if frame != screen.drawn {
+        if frame != drawn.drawn {
             write_out(&frame)?;
-            screen.drawn = frame;
+            drawn.drawn = frame;
         }
         if !self.poll_event()? {
             return Ok(());
         }
-        match self.read_event()? {
-            Event::Key(key) if key.kind == KeyEventKind::Press => self.close_screen(),
+        let arrived =
+            Arrived::read(&mut self.events).map_err(|error| cannot_read_terminal(&error))?;
+        arrived.act(|event, by| match event {
+            Event::Key(key) if key.kind == KeyEventKind::Press => self.close_screen(by),
             Event::WindowResized(size) => {
                 self.resize(size.cols, size.rows);
                 Ok(())
             }
             _ => Ok(()),
-        }
+        })
     }
 
     /// Closes the open screen, and shows again what it covered.
-    fn close_screen(&mut self) -> Result<(), String> {
-        self.screen = None;
+    fn close_screen(&mut self, by: &Keypress) -> Result<(), String> {
+        *self.screen.change(by) = None;
         let mut out = Vec::new();
         if !self.in_view {
             put!(out, LEAVE_ALTERNATE_SCREEN);
@@ -1106,7 +1143,7 @@ impl InputLine {
     /// and stays open on a view shorter than a screen, whatever `LESS` says. It reads the file as
     /// the UTF-8 the output writes, whatever the locale. Each of these takes a flag of less's own,
     /// which another pager has no use for, so the view runs less whatever `PAGER` says.
-    fn show_full_view(&mut self) -> Result<(), String> {
+    fn show_full_view(&mut self, by: &Keypress) -> Result<(), String> {
         let start = match &lock(&self.shared).phase {
             Phase::Answering(Answering { view }) => format!("+{}g", view.full_view_line),
             _ => "+G".to_string(),
@@ -1120,7 +1157,7 @@ impl InputLine {
         )?;
         match status {
             Ok(_) => Ok(()),
-            Err(error) => self.show_error(&format!("cannot show the full view: {error}")),
+            Err(error) => self.show_error(by, &format!("cannot show the full view: {error}")),
         }
     }
 
@@ -1495,7 +1532,7 @@ impl InputLine {
     /// What the label row says while a key waits for its second press, in the color of a
     /// warning.
     fn confirmation(&self) -> Option<Span> {
-        (self.gate.hint()).map(|hint| Span::new(hint.to_string(), ATTENTION))
+        (self.armed_hint()).map(|hint| Span::new(hint.to_string(), ATTENTION))
     }
 
     /// What the label row says on the question screen, after the request's label: a key that
@@ -1625,7 +1662,7 @@ impl InputLine {
         ]);
         let waits_on = waits_on(
             shared.is_taking_back(),
-            self.gate.hint(),
+            self.armed_hint(),
             held,
             self.asking.clone(),
             describe_work(
@@ -1656,6 +1693,19 @@ impl InputLine {
 struct Screen {
     rows: ScreenRows,
     refresh: Refresh,
+}
+
+/// Whether what the key that waits for its second press loses is still there, or went away
+/// since, after which its next press is a first one.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ArmedLoss {
+    Stays,
+    Gone,
+}
+
+/// How the open screen was last drawn and asked for.
+#[derive(Default)]
+struct ScreenDrawn {
     /// When the screen last asked Claude Code with `refresh`, none before it first did.
     asked_at: Option<Instant>,
     /// What the screen shows, written again only when it changes.
@@ -2572,14 +2622,6 @@ fn describe_work(
     (!described.is_empty()).then(|| parts(&described))
 }
 
-/// Puts popped messages into the box, each above its text, with the cursor after it, to go on
-/// writing it.
-fn put_back(editor: &mut Editor, withdrawn: &[crate::Withdrawn]) {
-    for message in withdrawn {
-        editor.put_above(&message.text);
-    }
-}
-
 /// Marks the live rows below the line Claude still writes, its `open_count` rows, as a prompt:
 /// the prompt starts at the label row, `label_height` rows, or at the box without one, and the
 /// input at the box, `box_count` rows.
@@ -2596,21 +2638,6 @@ fn mark_prompt(text: &mut [String], open_count: usize, label_height: usize, box_
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_popped_message_goes_above_the_box_to_go_on() {
-        let taken = |text: &str| crate::Withdrawn {
-            text: text.to_string(),
-            kind: ItemKind::Message,
-        };
-        let mut editor = Editor::new("draft");
-        put_back(&mut editor, &[taken("newest")]);
-        assert_eq!(editor.text(), "newest\ndraft");
-        assert_eq!(
-            (editor.cursor(), editor.mode()),
-            ("newest".len(), Mode::Insert)
-        );
-    }
 
     #[test]
     fn the_label_row_starts_a_prompt_and_the_box_its_input() {

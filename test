@@ -1,0 +1,17 @@
+#!/bin/sh
+
+# Runs every test but the contract checks against the real Claude Code, in every terminal, with
+# the programs that ./install-test-deps pins first on PATH, so a run never falls back on what the
+# system has installed, nor skips a terminal unnoticed. Arguments go to cargo test, like a test's
+# name to run only it.
+
+set -eu
+
+root="$(dirname "$(realpath "$0")")"
+deps_path="$root/test-deps/bin"
+
+if [ ! -d "$deps_path" ]; then
+    >&2 echo 'Error: the tests need the programs that ./install-test-deps installs into test-deps'
+    exit 1
+fi
+PATH="$deps_path:$PATH" exec cargo test --manifest-path "$root/Cargo.toml" --all-features "$@"

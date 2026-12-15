@@ -215,5 +215,4 @@ find "$deps_path" -mindepth 1 -maxdepth 1 \
     -o \( -name 'ghostty-*' ! -name "ghostty-$ghostty_version" \) \
     -exec rm -rf {} +
 
-echo "Installed tmux $tmux_version, Vim $vim_version, kitty $kitty_version and Ghostty $ghostty_version's engine in $deps_path/bin. Run the tests with:"
-echo "PATH=\"$deps_path/bin:\$PATH\" cargo test --all-features"
+echo "Installed tmux $tmux_version, Vim $vim_version, kitty $kitty_version and Ghostty $ghostty_version's engine in $deps_path/bin. Run the tests with ./test"

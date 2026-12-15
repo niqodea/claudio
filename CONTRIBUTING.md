@@ -41,7 +41,7 @@ cargo run --bin claudio
 ## Run the tests
 
 While you change code, `cargo test --lib` runs the unit tests alone, in a fraction of a second.
-Before committing, run `./lint` and the tests.
+Before committing, run `./lint` and `./test`, which runs every test below but the contract checks against the real Claude Code, in every terminal.
 
 The tests come in kinds by what they need to run, as [Software Engineering at Google](https://abseil.io/resources/swe-book/html/ch11.html#test_size) sorts tests by the resources they use.
 Most need nothing, and give the same result everywhere:
@@ -66,18 +66,18 @@ A bug that only a larger kind seems able to catch is a sign that the fix is not 
 
 `./install-test-deps` installs tmux, kitty, Vim and Ghostty's engine into `test-deps`, which git ignores.
 It builds Vim and Ghostty's engine from source, which needs a C compiler and ncurses.
-Then run every test but the contract checks against the real Claude Code, with those programs first on `PATH`:
+Then `./test` runs every test but the contract checks against the real Claude Code, with every feature and those programs first on `PATH`:
 
 ```sh
 ./install-test-deps
-PATH="$PWD/test-deps/bin:$PATH" cargo test --all-features
+./test
 ```
 
 ## Send a change
 
 For a change bigger than a small fix, open an issue first, so that we agree on the change before you write the code.
 
-A pull request holds one change with its tests, and passes `./lint` and the tests above.
+A pull request holds one change with its tests, and passes `./lint` and `./test`.
 Each commit message is one line in the [Conventional Commits](https://www.conventionalcommits.org) format, like `fix: keep the keys typed while claudio waits for the terminal`.
 Every line claudio writes on screen follows the rules in `src/wording.rs`.
 
